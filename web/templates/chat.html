@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>公路边坡风险评估智能体</title>
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_version }}" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">坡</span><span class="brand-name">公路边坡风险评估智能体</span></div>
+    <nav class="tabs" aria-label="主导航">
+      <button class="tab active" data-view="chat">对话</button>
+      <button class="tab" data-view="rule">规则库</button>
+      <button class="tab" data-view="case">边坡档案库</button>
+      <button class="tab" data-view="settings">设置</button>
+    </nav>
+    <div class="top-actions">
+      <span class="meta" id="model-hint">模型 —</span>
+      </div>
+  </header>
+
+  <main class="page">
+    <!-- ============ 对话 ============ -->
+    <section class="view active" id="view-chat">
+      <div class="chat-layout">
+        <aside class="panel conv-panel">
+          <div class="panel-head"><h2>会话</h2><span class="count" id="conv-count">0</span></div>
+          <div class="conv-actions"><button class="btn primary block" id="new-chat">+ 新对话</button></div>
+          <div class="conv-list" id="conv-list"></div>
+        </aside>
+      <div class="split">
+        <section class="panel chat-panel">
+          <div class="panel-head">
+            <h1>对话</h1>
+            <span class="meta" id="doc-hint">资料 —</span>
+          </div>
+
+          <div class="stream" id="chat-flow">
+            <div class="welcome" id="hero">
+              <h2>今天想了解哪一段边坡？</h2>
+              <p>可以问规范条文、风险迹象、稳定状态，或者找相似工点的处置办法。</p>
+              <div class="examples">
+                <button data-question="大变形高风险边坡有哪些判定迹象？">大变形高风险边坡有哪些判定迹象？</button>
+                <button data-question="排水设施检查包括哪些内容？">排水设施检查包括哪些内容？</button>
+                <button data-question="某边坡暴雨工况稳定状态如何判断，需要哪些参数？">暴雨工况稳定状态怎么判断？</button>
+              </div>
+              <p class="welcome-meta" id="hero-stats"></p>
+            </div>
+          </div>
+
+          <div class="composer">
+            <button class="btn ghost attach-btn" id="attach-btn" title="上传资料，由助手判断归入规则库还是边坡档案库">附件</button>
+            <input type="file" id="chat-file" accept="application/pdf" hidden />
+            <textarea id="question" rows="1" placeholder="输入你的问题，例如：这段边坡暴雨时是否欠稳定？"></textarea>
+            <button class="btn primary" id="send-btn">发送</button>
+          </div>
+          <div class="attach-chip hidden" id="attach-chip"></div>
+          <div class="composer-note">
+            <span>Enter 发送，Shift+Enter 换行</span>
+            <span id="chat-status" aria-live="polite"></span>
+          </div>
+        </section>
+
+        <aside class="panel evidence-panel" id="evidence-card">
+          <div class="panel-head">
+            <h2>参考依据</h2>
+            <span class="count" id="evidence-count">0</span>
+          </div>
+          <div class="evidence-list" id="evidence">
+            <p class="empty">回答后，这里按资料分组列出页码和原文摘录。</p>
+          </div>
+        </aside>
+      </div>
+      </div>
+    </section>
+
+    <!-- ============ 知识库 ============ -->
+    <section class="view" id="view-knowledge">
+      <div class="kb">
+        <div class="panel-head kb-head">
+          <h1 id="kb-title">边坡档案库</h1>
+          <span class="count" id="tree-count">—</span>
+          <span class="count" id="rules-count" style="display:none"></span>
+          <input class="kb-search" id="tree-query" placeholder="搜索规则号、内容或出处" />
+          <button class="btn" id="tree-refresh">刷新</button>
+        </div>
+        <div class="kb-crumbs" id="kb-crumbs"></div>
+        <div class="kb-views" id="kb-views"></div>
+        <div class="kb-filters" id="kb-filters"></div>
+        <div class="kb-note" id="kb-note"></div>
+        <div class="kb-main">
+          <div class="kb-body" id="knowledge-tree">
+            <p class="empty">正在读取…</p>
+          </div>
+          <aside class="kb-preview" id="kb-preview">
+            <div class="kb-preview-empty">点击左侧任意条目，在这里查看片段原文，并可直接打开 PDF 对应页。</div>
+          </aside>
+        </div>
+        <div class="kb-ws hidden" id="kb-ws">
+          <div class="ws">
+            <aside class="ws-side">
+              <div class="panel-head ws-head">
+                <h2>资源管理</h2>
+                <span class="count" id="ws-count">—</span>
+                <button class="btn" id="ws-refresh">刷新</button>
+              </div>
+              <div class="ws-files" id="ws-files"><p class="empty">正在读取…</p></div>
+            </aside>
+            <section class="ws-main" id="ws-detail">
+              <div class="ws-empty">选择左侧文件，查看草稿与入库情况。</div>
+            </section>
+          </div>
+        </div>
+        <div class="kb-manager hidden" id="kb-manager">
+          <div class="manager-head">
+            <h2>文件管理</h2>
+            <span class="count" id="manager-count"></span>
+          </div>
+          <div class="manager-grid">
+            <section class="manager-card">
+              <h3>上传资料</h3>
+              <div class="manager-lib"><span>归入</span><b id="manager-lib-label">规则库</b></div>
+              <label class="dropzone" id="dropzone">
+                <input type="file" id="pdf-file" accept=".pdf,.txt,.csv,.json" multiple />
+                <strong>选择文件</strong>
+                <span>可一次选多个：PDF 自动入库；规则库还认 txt / csv / json 规则文件</span>
+              </label>
+              <ul class="file-list" id="selected-file"></ul>
+              <div id="rule-text-wrap" class="hidden">
+                <p class="hint">
+                  规则可以直接粘贴，每行一条
+                  <code>条件 | 等级 | 条款号 | 参数 | 出处</code>，参数写成
+                  <code>k&gt;=1.05;k&lt;1.25</code>。
+                </p>
+                <textarea id="rules-text" rows="4" placeholder="暴雨且 K<1.05 判为不稳定 | 不稳定 | 5.2.3 | k<1.05 | 规范 A"></textarea>
+              </div>
+              <button class="btn primary block" id="upload-btn">开始处理</button>
+              <div class="progress hidden" id="upload-progress" aria-live="polite">
+                <div class="progress-head"><span id="upload-message">等待处理</span><span id="upload-percent">0%</span></div>
+                <div class="progress-track"><i id="upload-bar"></i></div>
+                <div class="job-list" id="upload-tasks"></div>
+                <ul class="file-list" id="upload-result-list"></ul>
+                <p class="progress-note" id="upload-result"></p>
+              </div>
+            </section>
+            <section class="manager-card">
+              <div class="manage-head">
+                <h3>解析队列</h3>
+                <button class="btn link" id="queue-refresh">刷新</button>
+              </div>
+              <div class="task-queue" id="task-queue"><p class="empty">暂无上传任务。</p></div>
+            </section>
+          </div>
+          <section class="manager-card">
+            <div class="manage-head">
+              <h3>资料下载 / 文件管理</h3>
+              <span class="count" id="file-manager-count">—</span>
+            </div>
+            <div class="file-manager" id="file-manager"><p class="empty">正在读取…</p></div>
+          </section>
+        </div>
+        <div class="kb-catalog hidden" id="kb-catalog">
+          <aside class="catalog-side">
+            <div class="panel-head catalog-side-head">
+              <h2>资料目录</h2>
+              <span class="count" id="catalog-count">—</span>
+            </div>
+            <div class="catalog-files" id="catalog-files"><p class="empty">正在读取…</p></div>
+          </aside>
+          <section class="catalog-detail" id="catalog-detail">
+            <div class="ws-empty">选择左侧文件，查看资料与目录。</div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 设置 ============ -->
+    <section class="view" id="view-settings">
+      <div class="settings-wrap">
+        <section class="panel">
+          <div class="panel-head"><h2>模型库</h2><span class="count" id="model-count">0</span></div>
+          <div class="panel-body">
+            <div id="model-list"><p class="empty">还没有配置模型。</p></div>
+
+            <div class="model-form" id="model-form">
+              <div class="model-head"><b>添加模型</b></div>
+              <div class="model-grid">
+                <label class="field">名称<input data-k="name" placeholder="如：本地 Qwen" /></label>
+                <label class="field">服务地址<input data-k="base_url" placeholder="http://127.0.0.1:11434/v1" /></label>
+                <label class="field">密钥<input data-k="api_key" type="password" placeholder="可留空" /></label>
+              </div>
+              <div class="model-grid">
+                <label class="field">探测到的模型<select data-k="probe"><option value="">先填服务地址</option></select></label>
+                <label class="field">模型名<input data-k="model" placeholder="qwen2.5:7b" /></label>
+              </div>
+              <p class="model-tip" data-tip></p>
+              <div class="model-actions"><button class="btn primary" id="add-model">添加</button></div>
+            </div>
+
+            <p class="note">服务地址与密钥只保存在本机 <code>data/settings.json</code>；密钥保存后不再回显。</p>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>任务分配</h2><span class="count" id="task-hint">—</span></div>
+          <div class="panel-body">
+            <p class="note">三类任务各用哪个模型，从模型库里选；删掉正在使用的模型会自动回退到第一个。</p>
+            <div id="task-assign"></div>
+            <div class="workers-row">
+              <label class="field">上传并发
+                <input id="upload-workers" type="number" min="1" max="6" value="2" />
+              </label>
+              <button class="btn" id="save-workers">保存</button>
+              <span class="note" id="workers-hint"></span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head"><h2>系统信息</h2></div>
+          <div class="panel-body">
+            <div class="rows" id="system-info"><p class="empty">正在读取…</p></div>
+          </div>
+        </section>
+      </div>
+      <p class="status-line" id="settings-status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <!-- ============ 资料/片段浮窗 ============ -->
+  <div class="mask" id="preview-mask">
+    <div class="preview" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+      <header class="preview-head">
+        <div class="preview-titles">
+          <h2 id="preview-title">资料预览</h2>
+          <p id="preview-sub"></p>
+        </div>
+        <div class="preview-tools">
+          <button class="btn" id="extract-rules" style="display:none">抽取规则</button>
+          <button class="btn link" id="preview-delete">删除这份资料</button>
+          <button class="btn" id="preview-close">关闭</button>
+        </div>
+      </header>
+      <div class="preview-content">
+        <div class="preview-body" id="preview-body"></div>
+        <div class="preview-pdf" id="preview-pdf">
+          <iframe id="pdf-frame" title="PDF 原文"></iframe>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/chat.js?v={{ asset_version }}"></script>
+</body>
+</html>

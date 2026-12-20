@@ -1,0 +1,37 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# 环境与数据
+.env
+data/sqlite/*.db
+data/sqlite/*.db-*
+data/uploads/*
+data/outlines/*
+data/work/*
+data/progress/*
+data/settings.json
+
+# 运行时日志与临时文件
+_*.log
+_edgeprof*/
+slope_test_*/
+
+# 工具
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+
+pytest-of-*/
+
+# 运行日志
+/logs/
+
+# 无头浏览器临时 profile
+/_ep*/
+/_batch*/

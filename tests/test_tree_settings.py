@@ -30,70 +30,6 @@ def _make_file(sess, name="unit-test.pdf", project="测试项目", doc_type="cas
     return meta
 
 
-def test_tree_is_flat_file_to_chunks():
-    sess = app.session_factory()
-    try:
-        meta = _make_file(sess)
-        tree = build_tree(sess, library="doc")
-
-        node = next(n for n in tree["children"] if n["file_id"] == meta.id)
-        assert node["kind"] == "file"
-        assert node["chunks"] == 1
-        assert node["summary"]
-
-        chunk_node = node["children"][0]
-        assert chunk_node["kind"] == "chunk"
-        assert chunk_node["page"] == 4
-
-        # 换库过滤后不应出现这份资料
-        rule_tree = build_tree(sess, library="rule")
-        assert all(n["file_id"] != meta.id for n in rule_tree["children"])
-
-        hits = lexical_search(sess, "排水维护", library="doc")
-        assert hits and hits[0]["page"] == 4
-    finally:
-        sess.close()
-
-
-def test_chunk_edit_delete_and_versions():
-    client = app.test_client()
-    sess = app.session_factory()
-    try:
-        meta = _make_file(sess, name="editable.pdf", project="编辑测试")
-        chunk_id = sess.query(DocChunk).filter_by(file_meta_id=meta.id).one().id
-    finally:
-        sess.close()
-
-    resp = client.put(f"/api/knowledge/chunks/{chunk_id}", json={"text": "改过的内容"})
-    assert resp.status_code == 200
-    assert resp.get_json()["version"] == 2
-
-    versions = client.get(f"/api/knowledge/chunks/{chunk_id}/versions").get_json()
-    assert versions["history"] and versions["history"][0]["version"] == 1
-
-    restored = client.post(
-        f"/api/knowledge/chunks/{chunk_id}/restore", json={"version": 1}
-    ).get_json()
-    assert "排水设施" in restored["text"]
-
-    assert client.delete(f"/api/knowledge/chunks/{chunk_id}").status_code == 200
-    assert client.get(f"/api/knowledge/chunks/{chunk_id}").status_code == 404
-
-
-def test_file_delete_removes_chunks():
-    client = app.test_client()
-    sess = app.session_factory()
-    try:
-        meta = _make_file(sess, name="to-delete.pdf", project="删除测试")
-        file_id = meta.id
-    finally:
-        sess.close()
-
-    out = client.delete(f"/api/knowledge/files/{file_id}").get_json()
-    assert out["deleted"] == file_id
-    assert client.get(f"/api/knowledge/files/{file_id}").status_code == 404
-
-
 def test_model_library_crud_and_task_fallback(tmp_path):
     path = tmp_path / "settings.json"
     store = UserSettings(str(path))
@@ -164,12 +100,3 @@ def test_local_laya_api():
     vectors = emb["data"]
     assert len(vectors) == 2 and len(vectors[0]["embedding"]) == 1024
     assert vectors[0]["embedding"] != vectors[1]["embedding"]
-
-
-def test_knowledge_and_settings_routes():
-    client = app.test_client()
-    assert client.get("/api/knowledge/tree").status_code == 200
-    assert client.get("/api/knowledge/search?q=排水").status_code == 200
-    assert client.get("/api/settings").status_code == 200
-    assert client.get("/api/knowledge/chunks/999999").status_code == 404
-    assert client.get("/api/knowledge/files/999999").status_code == 404

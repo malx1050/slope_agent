@@ -70,7 +70,7 @@ def test_health_and_skills():
     assert health["skills_loaded"] >= 2
     assert health["tools"] >= 6
     names = {s["name"] for s in client.get("/api/skills").get_json()["skills"]}
-    assert {"pdf_text_parse", "rule_match"} <= names
+    assert "rule_match" in names
 
 
 def test_upload_task_not_found():

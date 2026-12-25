@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections import OrderedDict
+from pathlib import Path
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session as OrmSession
@@ -500,7 +501,7 @@ _VIEW_FLAGS = {
     "rule_clause": 0, "rule_tagged": 0,
     # 档案库：边坡清单、路线风险；资料文件/病害/措施/关系图谱由资料页承接
     "doc_slope": 1, "doc_route": 1, "doc_survey": 1, "doc_design": 1, "doc_investigate": 1,
-    "doc_file": 0, "doc_issue": 0, "doc_measure": 0, "doc_rel": 0, "info_item": 1, "other_rule": 1,
+    "doc_file": 0, "doc_issue": 1, "doc_measure": 1, "doc_rel": 1, "info_item": 1, "other_rule": 1,
 }
 
 
@@ -513,49 +514,14 @@ def _apply_view_flags(conn) -> None:
 
 
 def migrate(engine) -> dict:
-    """补列 + 建表（由 create_all 负责新建表）+ 种子 + SQL 视图。
-
-    可重复执行：列存在则跳过，种子幂等 upsert，视图先删后建。
-    """
-    from sqlalchemy import inspect
-
+    """v5: only seed view metadata; old SQL views and annotations are removed."""
     from db.models import ViewMeta
 
-    insp = inspect(engine)
-    existing_tables = set(insp.get_table_names())
-    summary = {"columns_added": 0, "dict_tags": 0, "level_map": 0, "views": 0}
-
+    summary = {"view_meta": 0}
     with engine.begin() as conn:
         ViewMeta.__table__.create(conn, checkfirst=True)
-        if "rule_lib" in existing_tables:
-            existing = {c["name"] for c in insp.get_columns("rule_lib")}
-            for name, ddl in _RULE_LIB_COLUMNS:
-                if name not in existing:
-                    conn.execute(text(f'ALTER TABLE rule_lib ADD COLUMN "{name}" {ddl}'))
-                    summary["columns_added"] += 1
-        if "outline_node" in existing_tables:
-            existing = {c["name"] for c in insp.get_columns("outline_node")}
-            for name, ddl in _OUTLINE_NODE_COLUMNS:
-                if name not in existing:
-                    conn.execute(text(f'ALTER TABLE outline_node ADD COLUMN "{name}" {ddl}'))
-                    summary["columns_added"] += 1
-        summary["dict_tags"] = _seed_dict(conn)
-        summary["level_map"] = _seed_level_map(conn)
         summary["view_meta"] = _seed_view_meta(conn)
         _apply_view_flags(conn)
-        # 章节语义兜底：规则库文件不经过 annotate，这里按层级补 node_type
-        conn.execute(text(
-            "UPDATE outline_node SET node_type = CASE level "
-            "WHEN 1 THEN 'chapter' WHEN 2 THEN 'section' ELSE 'clause' END "
-            "WHERE node_type IS NULL"
-        ))
-
-    with engine.connect() as conn:
-        for name, select_sql in _SQL_VIEWS:
-            conn.exec_driver_sql(f'DROP VIEW IF EXISTS "{name}"')
-            conn.exec_driver_sql(f'CREATE VIEW "{name}" AS {select_sql}')
-            summary["views"] += 1
-        conn.commit()
     return summary
 
 
@@ -904,34 +870,21 @@ def _distinct(sess: OrmSession, column: str) -> list[str]:
 
 
 def _filters_payload(sess: OrmSession) -> list[dict]:
-    hazards = (
-        sess.execute(text("SELECT code, name, color FROM dict_tag WHERE tag_type='hazard' ORDER BY sort"))
-        .mappings()
-        .all()
-    )
-    families = (
-        sess.execute(text("SELECT code, name FROM dict_tag WHERE tag_type='level_family' ORDER BY sort"))
-        .mappings()
-        .all()
-    )
-    norms = (
-        sess.execute(text("SELECT family, norm_code, norm_name, rank FROM level_map ORDER BY rank DESC"))
-        .mappings()
-        .all()
-    )
+    hazards = []
+    try:
+        for r in _v5_slope_rows(sess, published_only=False) or []:
+            h = (r.get("hazard") or "").strip()
+            if h and h not in hazards:
+                hazards.append(h)
+    except Exception:  # noqa: BLE001
+        hazards = []
     filters = []
     for f in _ITEM_FILTERS:
         item = dict(f)
         if f["key"] == "hazard":
-            item["options"] = [{"value": h["name"], "label": h["name"], "color": h["color"]} for h in hazards]
-        elif f["key"] == "family":
-            item["options"] = [{"value": x["name"], "label": x["name"]} for x in families]
-        elif f["key"] == "norm":
-            item["options"] = [
-                {"value": n["norm_code"], "label": n["norm_name"], "family": n["family"]} for n in norms
-            ]
-        elif f["key"] == "source":
-            item["options"] = [{"value": s, "label": s} for s in _distinct(sess, "source")]
+            item["options"] = [{"value": h, "label": h, "color": ""} for h in hazards]
+        elif f["key"] in ("family", "norm", "source"):
+            item["options"] = []
         filters.append(item)
     return filters
 
@@ -1267,39 +1220,44 @@ _DOC_CHUNK_COLUMNS = [
 
 def _doc_filters(sess: OrmSession, keys: list[str]) -> list[dict]:
     out: list[dict] = []
+    routes = []
+    hazards = []
+    try:
+        for r in _v5_slope_rows(sess, published_only=False) or []:
+            rt = (r.get("route") or "").strip()
+            if rt and rt not in routes:
+                routes.append(rt)
+            hz = (r.get("hazard") or "").strip()
+            if hz and hz not in hazards:
+                hazards.append(hz)
+    except Exception:  # noqa: BLE001
+        pass
     for key in keys:
         if key == "q":
             out.append({"key": "q", "label": "搜索", "type": "text"})
         elif key == "role":
-            opts = [r[0] for r in sess.execute(
-                text("SELECT DISTINCT tag_code FROM chunk_tag WHERE tag_type='role' ORDER BY tag_code")
-            ).all()]
+            try:
+                opts = [r[0] for r in sess.execute(text("SELECT DISTINCT doc_role FROM file_meta WHERE doc_role IS NOT NULL AND doc_role <> '' ORDER BY doc_role")).all()]
+            except Exception:  # noqa: BLE001
+                opts = []
             out.append({"key": "role", "label": "资料角色", "type": "select",
                         "options": [{"value": o, "label": o} for o in opts]})
         elif key == "route":
-            opts = [r[0] for r in sess.execute(
-                text("SELECT DISTINCT route FROM slope ORDER BY route")
-            ).all()]
             out.append({"key": "route", "label": "路线", "type": "select",
-                        "options": [{"value": o, "label": o} for o in opts]})
+                        "options": [{"value": o, "label": o} for o in routes]})
         elif key == "hazard":
-            opts = sess.execute(
-                text("SELECT code, color FROM dict_tag WHERE tag_type='hazard' ORDER BY sort")
-            ).all()
             out.append({"key": "hazard", "label": "灾害类型", "type": "select",
-                        "options": [{"value": o[0], "label": o[0], "color": o[1]} for o in opts]})
+                        "options": [{"value": o, "label": o} for o in hazards]})
         elif key == "text_type":
             opts = ["条文", "条款", "说明", "其他"]
             out.append({"key": "text_type", "label": "类型", "type": "select",
                         "options": [{"value": o, "label": o} for o in opts]})
         elif key == "info_type":
-            opts = ["通知", "制度", "新闻", "监测", "其他"]
+            opts = ["通知", "制度", "新闻", "监测", "病害问题", "治理措施", "关系图谱", "其他"]
             out.append({"key": "info_type", "label": "类型", "type": "select",
                         "options": [{"value": o, "label": o} for o in opts]})
         elif key == "file_id":
-            opts = sess.execute(
-                text("SELECT id, file_name FROM file_meta WHERE library='doc' ORDER BY id")
-            ).all()
+            opts = sess.execute(text("SELECT id, file_name FROM file_meta WHERE library='doc' ORDER BY id")).all()
             out.append({"key": "file_id", "label": "文件", "type": "select",
                         "options": [{"value": str(o[0]), "label": f"{o[0]} · {o[1]}"} for o in opts]})
     return out
@@ -1341,7 +1299,7 @@ def _doc_chunk_rows(sess: OrmSession, *, tag_type=None, tag_code=None, slope_id=
     return [dict(r) for r in rows], total
 
 
-def _query_doc_file(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_file(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     clauses, args = [], {}
     q = (p.get("q") or "").strip()
@@ -1357,7 +1315,7 @@ def _query_doc_file(sess: OrmSession, params: dict | None = None) -> dict:
     return {"mode": "table", "view": "doc_file", "total": len(rows), "rows": [dict(r) for r in rows]}
 
 
-def _query_doc_slope(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_slope(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     clauses, args = [], {}
     q = (p.get("q") or "").strip()
@@ -1384,7 +1342,7 @@ def _query_doc_slope(sess: OrmSession, params: dict | None = None) -> dict:
     return {"mode": "table", "view": "doc_slope", "total": total, "rows": [dict(r) for r in rows]}
 
 
-def _query_doc_issue(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_issue(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     group = (p.get("group") or "").strip()
     if group:
@@ -1415,7 +1373,7 @@ def _query_doc_issue(sess: OrmSession, params: dict | None = None) -> dict:
             "total": sum(g["cnt"] for g in groups)}
 
 
-def _query_doc_measure(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_measure(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     group = (p.get("group") or "").strip()
     if group:
@@ -1454,14 +1412,15 @@ def _query_doc_measure(sess: OrmSession, params: dict | None = None) -> dict:
 
 _ROUTE_RISK_COLUMNS = [
     {"key": "code", "label": "边坡编号", "type": "text", "width": 250},
-    {"key": "risk_type", "label": "风险类型", "type": "text", "width": 110},
+    {"key": "hazard", "label": "灾害类型", "type": "chip"},
     {"key": "risk_level_norm", "label": "风险等级", "type": "chip"},
-    {"key": "file_name", "label": "所属文件", "type": "text", "width": 260},
-    {"key": "detail", "label": "详情", "type": "link", "file": "file_id"},
+    {"key": "page", "label": "页码", "type": "int", "width": 60},
+    {"key": "file_name", "label": "来源", "type": "text", "width": 240},
+    {"key": "detail", "label": "详情", "type": "detail"},
 ]
 
 
-def _query_doc_route(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_route(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     group = (p.get("group") or "").strip()
     if group:
@@ -1490,7 +1449,7 @@ def _query_doc_route(sess: OrmSession, params: dict | None = None) -> dict:
     return {"mode": "table", "view": "doc_route", "total": len(rows), "rows": [dict(r) for r in rows]}
 
 
-def _query_doc_rel(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_doc_rel(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     group = (p.get("group") or "").strip()
     if group.isdigit():
@@ -1586,6 +1545,56 @@ def _rule_fragments(sess: OrmSession, rule: dict, limit: int = 8) -> list[dict]:
     return [dict(r) for r in picked]
 
 
+def preview_v5_item(item_id: str, kind: str = "rule") -> dict | None:
+    root = Path(__file__).resolve().parent.parent / "logs" / "v5-all"
+    labels = {
+        "rule": [("rule_text", "规则内容"), ("clause_no", "规则依据"), ("hazard_type", "灾害类型"), ("conclusion", "规则结论"), ("standard_level", "标准级别"), ("source_spec", "来源")],
+        "slope": [("code", "边坡编号"), ("route", "路线"), ("station", "桩号"), ("hazard_type", "灾害类型"), ("risk_level_norm", "风险等级"), ("basic_info", "基本情况"), ("damage_features", "破坏特征"), ("cause_mechanism", "成因机制"), ("stability", "稳定性"), ("source_spec", "来源")],
+        "info": [("title", "标题"), ("info_type", "资讯类型"), ("source_org", "来源单位"), ("info_date", "日期"), ("summary", "摘要"), ("content", "正文")],
+        "issue": [("hazard_type", "灾害类型"), ("description", "问题描述"), ("risk_level", "风险等级"), ("page", "页码")],
+        "measure": [("measure_type", "措施类型"), ("description", "措施说明"), ("page", "页码")],
+        "relation": [("source", "源实体"), ("target", "目标实体"), ("relation", "关系"), ("page", "页码")],
+    }
+    for path in sorted(root.glob("*/tree.json")):
+        try:
+            tree = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        file_info = tree.get("file") or {}
+        def walk(n):
+            for it in n.get("items") or []:
+                if str(it.get("id") or "") == str(item_id):
+                    return it
+            for ch in n.get("children") or []:
+                r = walk(ch)
+                if r is not None:
+                    return r
+            return None
+        it = walk(tree.get("outline") or {})
+        if it is None:
+            continue
+        fields = it.get("fields") or {}
+        text = it.get("markdown") or fields.get("rule_text") or fields.get("content") or fields.get("basic_info") or ""
+        title = it.get("title") or (file_info.get("name") or "")
+        items = []
+        for key, label in labels.get(kind, labels["rule"]):
+            val = fields.get(key)
+            if val not in (None, ""):
+                items.append([label, val])
+        if not items:
+            items = [["内容", text]]
+        return {
+            "kind": kind + "_v5", "item_id": item_id, "title": title,
+            "subtitle": " · ".join(x for x in [file_info.get("name") or "", str(it.get("page") or "")] if x),
+            "fields": items,
+            "fragments": [{
+                "file_id": file_info.get("id"), "file_name": file_info.get("name") or "",
+                "page": it.get("page"), "text": text,
+            }],
+        }
+    return None
+
+
 def preview_rule(sess: OrmSession, rule_id: int) -> dict | None:
     row = sess.execute(
         text(
@@ -1666,16 +1675,301 @@ def preview_slope(sess: OrmSession, slope_id: int) -> dict | None:
 
 _RULE_STD_COLUMNS = [
     {"key": "ordinal", "label": "序号", "type": "int", "width": 60},
-    {"key": "text", "label": "规则条目", "type": "longtext"},
+    {"key": "page", "label": "页码", "type": "int", "width": 60},
+    {"key": "text", "label": "规则标题", "type": "longtext"},
     {"key": "applicable_object", "label": "适用对象", "type": "text", "width": 150},
     {"key": "basis", "label": "规则依据", "type": "text", "width": 140},
     {"key": "conclusion", "label": "规则结论", "type": "text", "width": 130},
     {"key": "source", "label": "规则来源", "type": "text", "width": 240},
+    {"key": "detail", "label": "详情", "type": "detail"},
 ]
+
+
+
+
+def _v5_standard(file_name: str, tree: dict) -> str:
+    lvl = ((tree.get("file") or {}).get("standard_level") or "").strip()
+    if lvl:
+        return lvl
+    name = file_name or ""
+    if "国标" in name or "GB" in name:
+        return "国标"
+    if "行标" in name or "JTG" in name or "JT/T" in name or "JT " in name:
+        return "行标"
+    if "团标" in name or name.startswith("T/") or "T/" in name:
+        return "团标"
+    return ""
+
+
+def _v5_rule_rows(sess: OrmSession, level: str | None = None, q: str = "", hazard: str = "") -> list[dict] | None:
+    out = []
+    seen = False
+    root = Path(__file__).resolve().parent.parent / "logs" / "v5-all"
+    file_map = {str(r[0]): (r[1] or "") for r in sess.execute(text("SELECT id, file_name FROM file_meta")).all()}
+    for path in sorted(root.glob("*/tree.json")):
+        try:
+            tree = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        file_info = tree.get("file") or {}
+        fname = file_info.get("name") or ""
+        fid = str(tree.get("file", {}).get("id") or path.parent.name)
+        if file_map.get(fid) != fname:
+            continue
+        seen = True
+        std = _v5_standard(fname, tree)
+        def walk(n, fname=fname, std=std):
+            for it in n.get("items") or []:
+                pid = str(it.get("paradigm_id") or "")
+                if not pid.startswith("rule.") or pid == "rule.misc" or it.get("status") != "published":
+                    continue
+                fields = it.get("fields") or {}
+                item_std = (fields.get("standard_level") or std or "").strip()
+                if level and item_std != level:
+                    continue
+                text = fields.get("rule_text") or it.get("markdown") or ""
+                hz = fields.get("hazard_type") or ""
+                if q and q not in text and q not in (fields.get("clause_no") or "") and q not in fname:
+                    continue
+                if hazard and hazard not in ("*", "全部") and hazard != hz:
+                    continue
+                basis = fields.get("clause_no") or ""
+                if not basis or basis == "未标注":
+                    m = re.match(r"^\s*(\d+(?:\.\d+)+)", it.get("title") or "")
+                    basis = m.group(1) if m else ""
+                out.append({
+                    "id": it.get("id") or f"v5-{len(out)+1}",
+                    "ordinal": len(out) + 1,
+                    "page": it.get("page"),
+                    "text": it.get("title") or text,
+                    "applicable_object": fields.get("applicable_object") or "",
+                    "basis": basis,
+                    "conclusion": fields.get("conclusion") or "",
+                    "source": fname,
+                    "standard_level": item_std,
+                    "hazard_type": hz,
+                })
+            for ch in n.get("children") or []:
+                walk(ch)
+        walk(tree.get("outline") or {})
+    return out if seen else None
+
+
+def _v5_doc_item_rows(sess: OrmSession, prefixes: tuple[str, ...], q: str = "", hazard: str = "", route: str = "", file_id: str = "", published_only: bool = True) -> list[dict] | None:
+    out = []
+    seen = False
+    root = Path(__file__).resolve().parent.parent / "logs" / "v5-all"
+    file_map = {str(r[0]): (r[1] or "") for r in sess.execute(text("SELECT id, file_name FROM file_meta")).all()}
+    for path in sorted(root.glob("*/tree.json")):
+        try:
+            tree = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        file_info = tree.get("file") or {}
+        if file_info.get("library") != "doc":
+            continue
+        fname = file_info.get("name") or ""
+        fid = str(file_info.get("id") or path.parent.name)
+        if file_map.get(fid) != fname:
+            continue
+        seen = True
+        def walk(n, fname=fname, fid=fid):
+            for it in n.get("items") or []:
+                pid = str(it.get("paradigm_id") or "")
+                if not pid.startswith(prefixes) or (published_only and it.get("status") != "published"):
+                    continue
+                fields = it.get("fields") or {}
+                text = it.get("markdown") or ""
+                hz = fields.get("hazard_type") or ""
+                rt = fields.get("route") or ""
+                if not rt:
+                    m = re.match(r"^([A-Z]\d+)", it.get("title") or "")
+                    rt = m.group(1) if m else ""
+                    if not rt or re.match(r"^H\d+$", rt):
+                        fm = re.match(r"^([A-Z]\d+)", fname)
+                        if fm:
+                            rt = fm.group(1)
+                rm = re.search(r"([A-Z]\d+)", rt or "")
+                if rm:
+                    rt = rm.group(1)
+                if q and q not in text and q not in (it.get("title") or "") and q not in fname:
+                    continue
+                if hazard and hazard not in ("*", "全部") and hazard != hz:
+                    continue
+                if route and route not in ("*", "全部") and route != rt:
+                    continue
+                if file_id and str(fid) != str(file_id):
+                    continue
+                out.append({"it": it, "fields": fields, "file_id": fid, "file_name": fname, "route": rt, "hazard": hz, "text": text})
+            for ch in n.get("children") or []:
+                walk(ch)
+        walk(tree.get("outline") or {})
+    return out if seen else None
+
+
+def _v5_slope_rows(sess: OrmSession, q: str = "", route: str = "", hazard: str = "", file_id: str = "", published_only: bool = True) -> list[dict] | None:
+    src = _v5_doc_item_rows(sess, ("slope.",), q=q, hazard=hazard, route=route, file_id=file_id, published_only=published_only)
+    if src is None:
+        return None
+    rows = []
+    for x in src:
+        it, f = x["it"], x["fields"]
+        rows.append({
+            "id": it.get("id"), "title": it.get("title") or "", "code": f.get("code") or it.get("title") or "",
+            "route": x["route"], "station": f.get("station") or "", "hazard": x["hazard"],
+            "risk_level_norm": f.get("risk_level_norm") or f.get("risk_level") or "",
+            "risk_type": f.get("risk_type") or f.get("hazard_type") or "",
+            "basic_info": f.get("basic_info") or x["text"], "damage_features": f.get("damage_features") or "",
+            "cause_mechanism": f.get("cause_mechanism") or "", "stability": f.get("stability") or "",
+            "page": it.get("page") or 1, "file_id": x["file_id"], "file_name": x["file_name"],
+            "source": x["file_name"], "detail": it.get("id"),
+        })
+    return rows
+
+
+def _v5_doc_file_rows(sess: OrmSession, view_name: str = "") -> list[dict] | None:
+    root = Path(__file__).resolve().parent.parent / "logs" / "v5-all"
+    file_map = {str(r[0]): (r[1] or "") for r in sess.execute(text("SELECT id, file_name FROM file_meta")).all()}
+    out = []
+    seen = False
+    for path in sorted(root.glob("*/tree.json")):
+        try:
+            tree = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        file_info = tree.get("file") or {}
+        if file_info.get("library") != "doc":
+            continue
+        fname = file_info.get("name") or ""
+        fid = str(file_info.get("id") or path.parent.name)
+        if file_map.get(fid) != fname:
+            continue
+        seen = True
+        counts = {"slope": 0, "issue": 0, "measure": 0}
+        published = 0
+        layout_path = path.parent / "layout.json"
+        page_count = 0
+        if layout_path.exists():
+            try:
+                page_count = int(json.loads(layout_path.read_text(encoding="utf-8")).get("page_count") or 0)
+            except Exception:
+                page_count = 0
+        def walk(n, counts=counts):
+            nonlocal published
+            for it in n.get("items") or []:
+                if it.get("status") != "published":
+                    continue
+                published += 1
+                pid = str(it.get("paradigm_id") or "")
+                if pid.startswith("slope."):
+                    counts["slope"] += 1
+                elif pid == "issue.hazard":
+                    counts["issue"] += 1
+                elif pid == "measure.treat":
+                    counts["measure"] += 1
+            for ch in n.get("children") or []:
+                walk(ch)
+        walk(tree.get("outline") or {})
+        category = "其他"
+        if "勘察" in fname or "kancha" in fname.lower():
+            category = "勘察报告"
+        elif "设计" in fname or "施工图" in fname:
+            category = "设计文档"
+        elif "调查" in fname or "评估" in fname or "报告" in fname:
+            category = "调查报告"
+        if view_name in ("v_doc_survey", "doc_survey") and category != "勘察报告":
+            continue
+        if view_name in ("v_doc_design", "doc_design") and category != "设计文档":
+            continue
+        if view_name in ("v_doc_investigate", "doc_investigate") and category != "调查报告":
+            continue
+        if view_name not in ("v_doc_file", "doc_file", "") and published == 0:
+            continue
+        tree_counts = tree.get("counts") or {}
+        out.append({
+            "id": fid, "file_id": fid, "title": fname, "name": fname, "role": category,
+            "pages": file_info.get("pages") or page_count or 0,
+            "chunks": tree_counts.get("total_chunk_count") or 0,
+            "slopes": tree_counts.get("slope_text") or 0,
+            "issue_tags": counts["issue"], "measure_tags": counts["measure"],
+            "summary": file_info.get("summary") or "", "detail": fid,
+        })
+    return out if seen else None
+
+
+def _v5_info_rows(sess: OrmSession, q: str = "", info_type: str = "") -> list[dict] | None:
+    src = _v5_doc_item_rows(sess, ("info.misc", "info.file", "issue.", "measure.", "relation."), q=q)
+    if src is None:
+        return None
+    rows = []
+    for x in src:
+        it, f = x["it"], x["fields"]
+        pid = str(it.get("paradigm_id") or "")
+        if pid == "issue.hazard":
+            itype = "病害问题"
+        elif pid == "measure.treat":
+            itype = "治理措施"
+        elif pid == "relation.entity":
+            itype = "关系图谱"
+        else:
+            itype = f.get("info_type") or ""
+        if info_type and info_type not in ("*", "全部") and itype != info_type:
+            continue
+        rows.append({
+            "id": it.get("id"), "title": it.get("title") or "", "info_type": itype,
+            "source_org": f.get("source_org") or "", "info_date": f.get("info_date") or "",
+            "page": it.get("page") or 1, "summary": f.get("summary") or "",
+            "file_id": x["file_id"], "file_name": x["file_name"], "detail": it.get("id"),
+        })
+    return rows
+
+
+def _v5_other_rule_rows(sess: OrmSession, q: str = "", text_type: str = "") -> list[dict] | None:
+    out = []
+    seen = False
+    root = Path(__file__).resolve().parent.parent / "logs" / "v5-all"
+    file_map = {str(r[0]): (r[1] or "") for r in sess.execute(text("SELECT id, file_name FROM file_meta")).all()}
+    for path in sorted(root.glob("*/tree.json")):
+        try:
+            tree = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        file_info = tree.get("file") or {}
+        fname = file_info.get("name") or ""
+        fid = str(file_info.get("id") or path.parent.name)
+        if file_map.get(fid) != fname:
+            continue
+        seen = True
+        def walk(n, fname=fname, fid=fid):
+            for it in n.get("items") or []:
+                if it.get("paradigm_id") != "rule.misc" or it.get("status") != "published":
+                    continue
+                fields = it.get("fields") or {}
+                text = fields.get("content") or it.get("markdown") or ""
+                ttype = fields.get("text_type") or "其他"
+                if q and q not in text and q not in (it.get("title") or ""):
+                    continue
+                if text_type and text_type not in ("*", "全部") and ttype != text_type:
+                    continue
+                out.append({
+                    "id": it.get("id"), "title": it.get("title") or "", "text_type": ttype,
+                    "applicable_object": fields.get("applicable_object") or "",
+                    "source_spec": fields.get("source_spec") or fname,
+                    "conclusion": fields.get("conclusion") or "", "content": text,
+                    "file_id": fid, "file_name": fname,
+                })
+            for ch in n.get("children") or []:
+                walk(ch)
+        walk(tree.get("outline") or {})
+    return out if seen else None
 
 
 def _query_rule_std(sess: OrmSession, params: dict | None = None, level: str = "国标") -> dict:
     p = params or {}
+    rows = _v5_rule_rows(sess, level, (p.get("q") or "").strip(), (p.get("hazard") or "").strip())
+    if rows is not None:
+        return {"mode": "table", "view": "rule_std", "level": level, "columns": _RULE_STD_COLUMNS,
+                "total": len(rows), "rows": rows[:500]}
     clauses = ["r.status = 'active'", "r.standard_level = :lvl"]
     args: dict = {"lvl": level}
     q = (p.get("q") or "").strip()
@@ -1687,22 +1981,18 @@ def _query_rule_std(sess: OrmSession, params: dict | None = None, level: str = "
         clauses.append("r.hazard_type = :hz")
         args["hz"] = hazard
     where = " WHERE " + " AND ".join(clauses)
-    base = (
-        "FROM rule_lib r" + where
-    )
+    base = "FROM rule_lib r" + where
     total = sess.execute(text("SELECT COUNT(*) " + base), args).scalar() or 0
     rows = sess.execute(
         text(
             "SELECT r.id AS id, COALESCE(r.ordinal, r.id) AS ordinal, r.rule_text AS text, "
             "COALESCE(r.applicable_object, '') AS applicable_object, "
             "COALESCE(r.clause_no, '') AS basis, COALESCE(r.conclusion, '') AS conclusion, "
-            "COALESCE(r.source_spec, '') AS source "
-            + base
-            + " ORDER BY ordinal, r.id LIMIT 500"
+            "COALESCE(r.source_spec, '') AS source " + base + " ORDER BY ordinal, r.id LIMIT 500"
         ),
         args,
     ).mappings().all()
-    return {"mode": "table", "view": "rule_std", "level": level,
+    return {"mode": "table", "view": "rule_std", "level": level, "columns": _RULE_STD_COLUMNS,
             "total": total, "rows": [dict(r) for r in rows]}
 
 
@@ -1723,12 +2013,13 @@ _INFO_COLUMNS = [
     {"key": "info_type", "label": "类型", "type": "chip"},
     {"key": "source_org", "label": "来源单位", "type": "text", "width": 160},
     {"key": "info_date", "label": "日期", "type": "text", "width": 110},
+    {"key": "page", "label": "页码", "type": "int", "width": 60},
     {"key": "summary", "label": "摘要", "type": "longtext"},
-    {"key": "detail", "label": "详情", "type": "link", "file": "file_id"},
+    {"key": "detail", "label": "详情", "type": "detail"},
 ]
 
 
-def _query_info_item(sess: OrmSession, params: dict | None = None) -> dict:
+def _legacy_query_info_item(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
     clauses, args = [], {}
     q = (p.get("q") or "").strip()
@@ -1760,6 +2051,10 @@ _OTHER_RULE_COLUMNS = [
 
 def _query_other_rule(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
+    rows = _v5_other_rule_rows(sess, (p.get("q") or "").strip(), (p.get("text_type") or "").strip())
+    if rows is not None:
+        return {"mode": "table", "view": "other_rule", "columns": _OTHER_RULE_COLUMNS,
+                "total": len(rows), "rows": rows[:300]}
     clauses, args = [], {}
     q = (p.get("q") or "").strip()
     if q:
@@ -1767,15 +2062,14 @@ def _query_other_rule(sess: OrmSession, params: dict | None = None) -> dict:
         args["q"] = f"%{q}%"
     ttype = (p.get("text_type") or "").strip()
     if ttype and ttype not in ("*", "全部"):
-        clauses.append("text_type = :ttype")
-        args["ttype"] = ttype
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-    total = sess.execute(text(f"SELECT COUNT(*) FROM v_other_rule{where}"), args).scalar() or 0
-    rows = sess.execute(
-        text(f"SELECT * FROM v_other_rule{where} ORDER BY id DESC LIMIT 300"), args
-    ).mappings().all()
+        clauses.append("text_type = :t")
+        args["t"] = ttype
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else " WHERE status = 'active'"
+    total = sess.execute(text("SELECT COUNT(*) FROM other_rule" + where), args).scalar() or 0
+    rows = sess.execute(text("SELECT * FROM other_rule" + where + " ORDER BY id DESC LIMIT 300"), args).mappings().all()
     return {"mode": "table", "view": "other_rule", "columns": _OTHER_RULE_COLUMNS,
             "total": total, "rows": [dict(r) for r in rows]}
+
 
 
 _RULE_ALL_COLUMNS = _RULE_STD_COLUMNS + [
@@ -1785,6 +2079,10 @@ _RULE_ALL_COLUMNS = _RULE_STD_COLUMNS + [
 
 def _query_rule_all(sess: OrmSession, params: dict | None = None) -> dict:
     p = params or {}
+    rows = _v5_rule_rows(sess, None, (p.get("q") or "").strip(), (p.get("hazard") or "").strip())
+    if rows is not None:
+        return {"mode": "table", "view": "rule_all", "columns": _RULE_ALL_COLUMNS,
+                "total": len(rows), "rows": rows[:1000]}
     clauses = ["r.status = 'active'"]
     args: dict = {}
     q = (p.get("q") or "").strip()
@@ -1795,8 +2093,7 @@ def _query_rule_all(sess: OrmSession, params: dict | None = None) -> dict:
     if hazard and hazard not in ("*", "全部"):
         clauses.append("r.hazard_type = :hz")
         args["hz"] = hazard
-    where = " WHERE " + " AND ".join(clauses)
-    base = "FROM rule_lib r" + where
+    base = "FROM rule_lib r WHERE " + " AND ".join(clauses)
     total = sess.execute(text("SELECT COUNT(*) " + base), args).scalar() or 0
     rows = sess.execute(
         text(
@@ -1804,8 +2101,7 @@ def _query_rule_all(sess: OrmSession, params: dict | None = None) -> dict:
             "COALESCE(r.applicable_object, '') AS applicable_object, "
             "COALESCE(r.clause_no, '') AS basis, COALESCE(r.conclusion, '') AS conclusion, "
             "COALESCE(r.source_spec, '') AS source, COALESCE(r.standard_level, '') AS standard_level "
-            + base
-            + " ORDER BY ordinal, r.id LIMIT 1000"
+            + base + " ORDER BY ordinal, r.id LIMIT 1000"
         ),
         args,
     ).mappings().all()
@@ -1824,7 +2120,7 @@ _DOC_FILE_COLUMNS = [
 ]
 
 
-def _query_doc_category(sess: OrmSession, params: dict | None, view_name: str) -> dict:
+def _legacy_query_doc_category(sess: OrmSession, params: dict | None, view_name: str) -> dict:
     p = params or {}
     clauses, args = [], {}
     q = (p.get("q") or "").strip()
@@ -1838,6 +2134,185 @@ def _query_doc_category(sess: OrmSession, params: dict | None, view_name: str) -
     ).mappings().all()
     return {"mode": "table", "view": view_name, "columns": _DOC_FILE_COLUMNS,
             "total": total, "rows": [dict(r) for r in rows]}
+
+
+def _query_doc_file(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_doc_file_rows(sess, "doc_file")
+    if rows is not None:
+        q = (p.get("q") or "").strip()
+        if q:
+            rows = [r for r in rows if q in (r.get("name") or "")]
+        return {"mode": "table", "view": "doc_file", "total": len(rows), "rows": rows}
+    return _legacy_query_doc_file(sess, params)
+
+
+def _query_doc_category(sess: OrmSession, params: dict | None, view_name: str) -> dict:
+    p = params or {}
+    rows = _v5_doc_file_rows(sess, view_name)
+    if rows is not None:
+        q = (p.get("q") or "").strip()
+        if q:
+            rows = [r for r in rows if q in (r.get("title") or "") or q in (r.get("summary") or "")]
+        return {"mode": "table", "view": view_name, "columns": _DOC_FILE_COLUMNS,
+                "total": len(rows), "rows": rows}
+    return _legacy_query_doc_category(sess, params, view_name)
+
+
+def _query_doc_slope(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_slope_rows(sess, (p.get("q") or "").strip(), (p.get("route") or "").strip(),
+                           (p.get("hazard") or "").strip(), (p.get("file_id") or "").strip())
+    if rows is None:
+        return _legacy_query_doc_slope(sess, params)
+    cols = [
+        {"key": "title", "label": "边坡标题", "type": "longtext"},
+        {"key": "code", "label": "边坡编号", "type": "text", "width": 220},
+        {"key": "route", "label": "路线", "type": "text", "width": 80},
+        {"key": "station", "label": "桩号", "type": "text", "width": 160},
+        {"key": "hazard", "label": "灾害类型", "type": "chip"},
+        {"key": "risk_level_norm", "label": "风险等级", "type": "chip"},
+        {"key": "page", "label": "页码", "type": "int", "width": 60},
+        {"key": "source", "label": "来源", "type": "text", "width": 240},
+        {"key": "detail", "label": "详情", "type": "detail"},
+    ]
+    return {"mode": "table", "view": "doc_slope", "columns": cols, "total": len(rows), "rows": rows[:400]}
+
+
+def _query_info_item(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_info_rows(sess, (p.get("q") or "").strip(), (p.get("info_type") or "").strip())
+    if rows is None:
+        return _legacy_query_info_item(sess, params)
+    return {"mode": "table", "view": "info_item", "columns": _INFO_COLUMNS,
+            "total": len(rows), "rows": rows[:300]}
+
+
+def _canonical_route_rows(rows: list[dict]) -> list[dict]:
+    by_route: dict[str, list[dict]] = {}
+    for r in rows:
+        by_route.setdefault(r.get("route") or "未标注", []).append(r)
+    out = []
+    for route, rs in by_route.items():
+        codes = {str(r.get("code") or r.get("title") or "") for r in rs}
+        groups: dict[str, dict] = {}
+        for r in rs:
+            code = str(r.get("code") or r.get("title") or "").strip()
+            if (not code or "、" in code or "," in code or len(code) > 45
+                    or any(x in code for x in ("分析", "评价", "报告", "基本", "特征", "稳定", "预测", "信息", "勘察", "论证", "地质环境"))):
+                continue
+            canonical = code
+            if route and not code.startswith(route):
+                pref = f"{route}-{code}"
+                matches = [c for c in codes if c.startswith(pref)]
+                if matches:
+                    canonical = min(matches, key=len)
+                else:
+                    canonical = pref
+            g = groups.setdefault(canonical, {
+                "id": r.get("id") or r.get("detail") or "", "route": route, "code": canonical,
+                "title": r.get("title") or "", "station": r.get("station") or "",
+                "hazard": r.get("hazard") or "", "risk_level_norm": r.get("risk_level_norm") or "",
+                "risk_type": r.get("risk_type") or "", "page": r.get("page") or 1,
+                "file_name": r.get("file_name") or "", "file_id": r.get("file_id") or "",
+                "detail": r.get("detail") or r.get("id") or "",
+            })
+            for key in ("id", "hazard", "risk_level_norm", "risk_type", "station", "file_name", "file_id", "detail", "page"):
+                if (not g.get(key) or g.get(key) == "待评估") and r.get(key):
+                    g[key] = r.get(key)
+            if (not g.get("title") or len(g["title"]) > 40) and r.get("title"):
+                g["title"] = r["title"]
+        out.extend(groups.values())
+    out.sort(key=lambda x: (x.get("route") or "", x.get("code") or ""))
+    return out
+
+
+def _query_doc_route(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    group = (p.get("group") or "").strip()
+    rows = _v5_slope_rows(sess, (p.get("q") or "").strip(), published_only=False)
+    if rows is None:
+        return _legacy_query_doc_route(sess, params)
+    rows = [r for r in rows if re.search(r"[A-Z]\d+", r.get("route") or "")]
+    rows = _canonical_route_rows(rows)
+    if group:
+        risk = [r for r in rows if r.get("route") == group]
+        return {"mode": "rows", "view": "doc_route", "group": group,
+                "columns": _ROUTE_RISK_COLUMNS, "rows": risk, "total": len(risk)}
+    routes = {}
+    for r in rows:
+        rt = r.get("route") or "未标注"
+        g = routes.setdefault(rt, {"route": rt, "slopes": 0, "files": set(), "risk_slopes": 0})
+        g["slopes"] += 1
+        g["files"].add(r.get("file_id"))
+        if r.get("risk_level_norm") in ("高", "中", "一级", "二级", "危险性大", "危险性中等"):
+            g["risk_slopes"] += 1
+    out = [{"route": g["route"], "slopes": g["slopes"], "files": len(g["files"]),
+            "risk_slopes": g["risk_slopes"]} for g in routes.values()]
+    out.sort(key=lambda x: (-x["slopes"], x["route"]))
+    return {"mode": "table", "view": "doc_route", "total": len(out), "rows": out}
+
+
+def _v5_issue_rows(sess: OrmSession, q: str = "", file_id: str = "") -> list[dict] | None:
+    src = _v5_doc_item_rows(sess, ("issue.",), q=q, file_id=file_id)
+    if src is None:
+        return None
+    return [{"id": x["it"].get("id"), "title": x["it"].get("title") or "", "hazard": x["hazard"], "description": x["text"],
+             "page": x["it"].get("page") or 1, "file_id": x["file_id"], "file_name": x["file_name"],
+             "source": x["file_name"], "detail": x["it"].get("id")} for x in src]
+
+
+def _v5_measure_rows(sess: OrmSession, q: str = "", file_id: str = "") -> list[dict] | None:
+    src = _v5_doc_item_rows(sess, ("measure.",), q=q, file_id=file_id)
+    if src is None:
+        return None
+    return [{"id": x["it"].get("id"), "title": x["it"].get("title") or "", "measure_type": x["fields"].get("measure_type") or "",
+             "description": x["text"], "page": x["it"].get("page") or 1, "file_id": x["file_id"], "file_name": x["file_name"],
+             "source": x["file_name"], "detail": x["it"].get("id")} for x in src]
+
+
+def _v5_relation_rows(sess: OrmSession, q: str = "", file_id: str = "") -> list[dict] | None:
+    src = _v5_doc_item_rows(sess, ("relation.",), q=q, file_id=file_id)
+    if src is None:
+        return None
+    return [{"id": x["it"].get("id"), "title": x["it"].get("title") or "", "source_entity": x["fields"].get("source") or "",
+             "target_entity": x["fields"].get("target") or "", "relation": x["fields"].get("relation") or "",
+             "description": x["text"], "page": x["it"].get("page") or 1, "file_id": x["file_id"], "file_name": x["file_name"],
+             "source": x["file_name"], "detail": x["it"].get("id")} for x in src]
+
+
+def _query_doc_issue(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_issue_rows(sess, (p.get("q") or "").strip(), (p.get("file_id") or "").strip())
+    if rows is None:
+        return _legacy_query_doc_issue(sess, params)
+    cols = [{"key": "title", "label": "问题标题", "type": "longtext"}, {"key": "hazard", "label": "灾害类型", "type": "chip"},
+            {"key": "description", "label": "问题描述", "type": "longtext"}, {"key": "page", "label": "页码", "type": "int", "width": 60},
+            {"key": "source", "label": "来源", "type": "text", "width": 240}, {"key": "detail", "label": "详情", "type": "detail"}]
+    return {"mode": "table", "view": "doc_issue", "columns": cols, "total": len(rows), "rows": rows[:400]}
+
+
+def _query_doc_measure(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_measure_rows(sess, (p.get("q") or "").strip(), (p.get("file_id") or "").strip())
+    if rows is None:
+        return _legacy_query_doc_measure(sess, params)
+    cols = [{"key": "title", "label": "措施标题", "type": "longtext"}, {"key": "measure_type", "label": "措施类型", "type": "chip"},
+            {"key": "description", "label": "措施说明", "type": "longtext"}, {"key": "page", "label": "页码", "type": "int", "width": 60},
+            {"key": "source", "label": "来源", "type": "text", "width": 240}, {"key": "detail", "label": "详情", "type": "detail"}]
+    return {"mode": "table", "view": "doc_measure", "columns": cols, "total": len(rows), "rows": rows[:400]}
+
+
+def _query_doc_rel(sess: OrmSession, params: dict | None = None) -> dict:
+    p = params or {}
+    rows = _v5_relation_rows(sess, (p.get("q") or "").strip(), (p.get("file_id") or "").strip())
+    if rows is None:
+        return _legacy_query_doc_rel(sess, params)
+    cols = [{"key": "title", "label": "关系标题", "type": "longtext"}, {"key": "source_entity", "label": "源实体", "type": "text", "width": 180},
+            {"key": "target_entity", "label": "目标实体", "type": "text", "width": 180}, {"key": "relation", "label": "关系", "type": "text", "width": 120},
+            {"key": "page", "label": "页码", "type": "int", "width": 60}, {"key": "source", "label": "来源", "type": "text", "width": 200},
+            {"key": "detail", "label": "详情", "type": "detail"}]
+    return {"mode": "table", "view": "doc_rel", "columns": cols, "total": len(rows), "rows": rows[:400]}
 
 
 _QUERY_DISPATCH = {
@@ -1857,12 +2332,9 @@ _QUERY_DISPATCH = {
     "doc_survey": lambda sess, params=None: _query_doc_category(sess, params, "v_doc_survey"),
     "doc_design": lambda sess, params=None: _query_doc_category(sess, params, "v_doc_design"),
     "doc_investigate": lambda sess, params=None: _query_doc_category(sess, params, "v_doc_investigate"),
-    "doc_issue": _query_doc_issue,
-    "doc_measure": _query_doc_measure,
     "doc_route": _query_doc_route,
     "info_item": _query_info_item,
     "other_rule": _query_other_rule,
-    "doc_rel": _query_doc_rel,
 }
 
 # 视图注册表：前端只按 schema 渲染，顺序即标签页顺序
@@ -2142,46 +2614,6 @@ VIEW_REGISTRY: OrderedDict[str, dict] = OrderedDict(
             },
         ),
         (
-            "doc_issue",
-            {
-                "id": "doc_issue",
-                "library": "doc",
-                "title": "病害问题",
-                "icon": "✚",
-                "render": "tree",
-                "description": "片段中识别出的病害 / 问题类型，点击查看命中片段。",
-                "columns": [
-                    {"key": "file_name", "label": "文件", "type": "text", "width": 340},
-                    {"key": "page", "label": "页码", "type": "int", "width": 60},
-                    {"key": "text", "label": "片段原文", "type": "longtext"},
-                ],
-                "filters": [
-                    {"key": "q", "label": "搜索", "type": "text"},
-                    {"key": "file_id", "label": "文件", "type": "select"},
-                ],
-            },
-        ),
-        (
-            "doc_measure",
-            {
-                "id": "doc_measure",
-                "library": "doc",
-                "title": "治理措施",
-                "icon": "⚒",
-                "render": "cards",
-                "description": "各文件提出的治理 / 防护措施统计，点击查看提出该措施的片段。",
-                "columns": [
-                    {"key": "file_name", "label": "文件", "type": "text", "width": 340},
-                    {"key": "page", "label": "页码", "type": "int", "width": 60},
-                    {"key": "text", "label": "片段原文", "type": "longtext"},
-                ],
-                "filters": [
-                    {"key": "q", "label": "搜索", "type": "text"},
-                    {"key": "file_id", "label": "文件", "type": "select"},
-                ],
-            },
-        ),
-        (
             "other_rule",
             {
                 "id": "other_rule",
@@ -2227,23 +2659,6 @@ VIEW_REGISTRY: OrderedDict[str, dict] = OrderedDict(
                     {"key": "slopes", "label": "总边坡", "type": "int", "width": 90},
                     {"key": "risk_slopes", "label": "风险边坡", "type": "int", "width": 90},
                     {"key": "detail", "label": "详情", "type": "link", "group": "route"},
-                ],
-                "filters": [{"key": "q", "label": "搜索", "type": "text"}],
-            },
-        ),
-        (
-            "doc_rel",
-            {
-                "id": "doc_rel",
-                "library": "doc",
-                "title": "关系图谱",
-                "icon": "⌗",
-                "render": "tree",
-                "description": "路线 → 边坡 → 证据片段的三级关系，点击边坡查看出处。",
-                "columns": [
-                    {"key": "file_name", "label": "文件", "type": "text", "width": 340},
-                    {"key": "page", "label": "页码", "type": "int", "width": 60},
-                    {"key": "text", "label": "片段原文", "type": "longtext"},
                 ],
                 "filters": [{"key": "q", "label": "搜索", "type": "text"}],
             },

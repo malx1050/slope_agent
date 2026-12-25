@@ -20,7 +20,7 @@ def _clean(value: str):
 def _call(base: str, model: str, key: str, prompt: str, max_tokens: int = 12000) -> str:
     host = httpx.URL(base).host or ""
     trust = host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
-    with httpx.Client(timeout=300, trust_env=trust) as client:
+    with httpx.Client(timeout=60, trust_env=trust) as client:
         r = client.post(
             f"{base.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {key}"} if key else {},

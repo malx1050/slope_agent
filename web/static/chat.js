@@ -9,6 +9,7 @@ let searchTimer = null;
 let docCount = null;
 let currentFile = null; // 浮窗当前资料
 let activeLib = localStorage.getItem('slope.library') || 'doc';
+let libRequestSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 const now = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
@@ -222,8 +223,10 @@ function syncLibraryUI() {
   const isRule = activeLib === 'rule';
   const label = $('manager-lib-label');
   if (label) label.textContent = isRule ? '规则库' : '边坡档案库';
-  $('rule-text-wrap').classList.toggle('hidden', !isRule);
-  $('pdf-file').setAttribute('accept', isRule ? '.pdf,.txt,.csv,.json' : '.pdf');
+  const wrap = $('rule-text-wrap');
+  if (wrap) wrap.classList.toggle('hidden', !isRule);
+  const pdf = $('pdf-file');
+  if (pdf) pdf.setAttribute('accept', isRule ? '.pdf,.txt,.csv,.json' : '.pdf');
 }
 
 async function refreshRulesCount() {
@@ -261,7 +264,7 @@ function waitTask(id, onTick) {
   return new Promise((resolve) => {
     const tick = async () => {
       try {
-        const d = await api(`/api/upload-tasks/${id}`);
+        const d = await api(`/api/v5/upload-tasks/${id}`);
         if (onTick) onTick(d);
         if (d.status === 'queued' || d.status === 'running') {
           setTimeout(tick, 1000);
@@ -346,6 +349,7 @@ function showView(name) {
     localStorage.setItem('slope.library', activeLib);
     activeViewId = localStorage.getItem(viewStorageKey()) || defaultViewId();
     viewParams = {};
+    setLibraryChrome();
     const title = $('kb-title');
     if (title) title.textContent = name === 'rule' ? '规则库' : '边坡档案库';
     const rulesCount = $('rules-count');
@@ -695,7 +699,7 @@ function renderEvidence(items) {
 
       row.append(page, text);
       row.title = '点击在浮窗中查看';
-      row.addEventListener('click', () => item.chunk_id && openChunk(item.chunk_id));
+      row.addEventListener('click', () => { if (item.file_id) openFile(item.file_id, item.page, item.item_id, true); else if (item.chunk_id) openChunk(item.chunk_id); });
       group.appendChild(row);
     });
 
@@ -971,7 +975,7 @@ async function ensureViewTabs() {
   if (viewTabsCache.rule && viewTabsCache.doc) return;
   try {
     const [r, d] = await Promise.all([api('/api/views?library=rule'), api('/api/views?library=doc')]);
-    viewTabsCache.rule = r.views || [];
+    viewTabsCache.rule = (r.views || []).filter((v) => v.id !== 'rule_quality');
     viewTabsCache.doc = d.views || [];
   } catch (_) {
     viewTabsCache.rule = viewTabsCache.rule || [];
@@ -1180,6 +1184,21 @@ function applyState(state) {
 }
 
 function setLibraryChrome() {
+  syncLibraryUI();
+  if (window.__lastLibrary !== activeLib) {
+    window.__lastLibrary = activeLib;
+    libRequestSeq += 1;
+    pendingFiles = [];
+    if (typeof renderPendingFiles === 'function') renderPendingFiles();
+    wsSelected = null; wsMeta = null; wsV5 = null; wsDrafts = [];
+    const wf = $('ws-files'); if (wf) wf.innerHTML = '<p class="empty">正在读取…</p>';
+    const wd = $('ws-detail'); if (wd) wd.innerHTML = '<div class="ws-empty">选择左侧文件，查看草稿与入库情况。</div>';
+    const fm = $('file-manager'); if (fm) fm.innerHTML = '<p class="empty">正在读取…</p>';
+    const fc = $('file-manager-count'); if (fc) fc.textContent = '—';
+    const tq = $('task-queue'); if (tq) tq.innerHTML = '<p class="empty">正在读取…</p>';
+    if (typeof loadTaskQueue === 'function') loadTaskQueue();
+    if (typeof loadFileManager === 'function') loadFileManager();
+  }
   const name = activeLib === 'rule' ? 'rule' : 'case';
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   const title = $('kb-title');
@@ -1328,17 +1347,34 @@ function fragmentCard(frag) {
   return card;
 }
 
+function openPreviewDetail(data) {
+  const first = (data.fragments || [])[0];
+  if (first && first.file_id) {
+    openFile(first.file_id, first.page, data.item_id, true);
+    return;
+  }
+  const box = $('kb-preview');
+  if (box) {
+    box.innerHTML = '';
+    box.appendChild(previewHead(data.title || '规则详情', data.subtitle || ''));
+  }
+}
+
 function renderPreviewPayload(data) {
   const box = $('kb-preview');
   if (!box) return;
   box.innerHTML = '';
   box.appendChild(previewHead(data.title, data.subtitle));
+  const detailBtn = document.createElement('button');
+  detailBtn.className = 'btn link'; detailBtn.textContent = '查看详情';
+  detailBtn.addEventListener('click', () => openPreviewDetail(data));
+  box.appendChild(detailBtn);
   const fullBtn = document.createElement('button');
   fullBtn.className = 'btn link';
   fullBtn.textContent = '查看完整资料（提纲 + 全部内容块）';
   const firstFrag = (data.fragments || [])[0];
   if (firstFrag && firstFrag.file_id) {
-    fullBtn.addEventListener('click', () => openFile(firstFrag.file_id));
+    fullBtn.addEventListener('click', () => openFile(firstFrag.file_id, firstFrag.page, data.item_id));
     box.appendChild(fullBtn);
   }
   const fields = previewFieldList(data.fields);
@@ -1457,21 +1493,45 @@ function selectRow(tr, row, payload) {
     renderChunkPreview(row);
     return;
   }
-  if (payload.view === 'doc_file') {
-    setCrumbSelection(`文件 · ${row.name}`);
-    renderFilePreview(row);
+  if (['doc_file', 'doc_survey', 'doc_design', 'doc_investigate', 'v_doc_file', 'v_doc_survey', 'v_doc_design', 'v_doc_investigate'].includes(payload.view)) {
+    setCrumbSelection(`文件 · ${row.name || row.title || ''}`);
+    renderFilePreview(Object.assign({}, row, { name: row.name || row.title || '', chunks: row.chunks || 0, slopes: row.slopes || 0, issue_tags: row.issue_tags || 0, measure_tags: row.measure_tags || 0, id: row.file_id || row.id }));
     return;
   }
-  if (payload.view === 'doc_route') {
+  if (payload.view === 'doc_route' && !row.id) {
     viewParams.group = row.route;
     loadView('doc_route');
     return;
   }
-  if (payload.view === 'doc_slope' || payload.view === 'doc_rel') {
+  if (payload.view === 'doc_slope') {
     if (row.id) {
       setCrumbSelection(row.code || row.name || '边坡');
       loadPreview('slope', row.id);
     }
+    return;
+  }
+  if (payload.view === 'info_item') {
+    if (row.id) {
+      setCrumbSelection(row.title || '资讯');
+      loadPreview('info', row.id);
+    }
+    return;
+  }
+  if (payload.view === 'doc_issue') {
+    if (row.id) { setCrumbSelection(row.title || '问题'); loadPreview('issue', row.id); }
+    return;
+  }
+  if (payload.view === 'doc_measure') {
+    if (row.id) { setCrumbSelection(row.title || '措施'); loadPreview('measure', row.id); }
+    return;
+  }
+  if (payload.view === 'doc_rel') {
+    if (row.id) { setCrumbSelection(row.title || '关系'); loadPreview('relation', row.id); }
+    return;
+  }
+  if (payload.view === 'doc_route' && row.id) {
+    setCrumbSelection(row.code || '边坡');
+    loadPreview('slope', row.id);
     return;
   }
   if (row.id) {
@@ -1606,6 +1666,19 @@ function renderTableView(payload) {
             viewParams.group = row[c.group];
             loadView(payload.view);
           }
+        });
+        td.appendChild(btn);
+      } else if (c.type === 'detail') {
+        const btn = document.createElement('button');
+        btn.className = 'btn link'; btn.textContent = '查看详情';
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          try {
+            const kindMap = { doc_slope: 'slope', doc_route: 'slope', info_item: 'info', doc_issue: 'issue', doc_measure: 'measure', doc_rel: 'relation' };
+            const kind = kindMap[payload.view] || 'rule';
+            const data = await api(`/api/views/preview?kind=${kind}&id=${encodeURIComponent(row.id)}`);
+            openPreviewDetail(data);
+          } catch (err) { alert(`读取详情失败：${err.message}`); }
         });
         td.appendChild(btn);
       } else if (c.type === 'flag') {
@@ -1879,11 +1952,30 @@ let wsSelected = null;
 let wsMeta = null;
 let wsV5 = null;
 let wsV5Map = {};
+let V5_SCHEMA = null;
+async function ensureV5Schema() {
+  if (V5_SCHEMA) return;
+  try {
+    const data = await api('/api/v5/schema');
+    V5_SCHEMA = {};
+    Object.keys(data || {}).forEach((pid) => {
+      const def = data[pid] || {};
+      V5_SCHEMA[pid] = (def.fields || []).map((f) => {
+        const out = Object.assign({}, f);
+        if (out.type === 'enum') out.options = out.options || [];
+        else if (out.type === 'longtext') out.type = 'textarea';
+        else if (out.type === 'int') out.type = 'number';
+        return out;
+      });
+    });
+  } catch (_) { V5_SCHEMA = {}; }
+}
 let wsFull = null;
 let wsDrafts = [];
 let wsParadigms = [];
 let wsSelectedDrafts = new Set();
 let wsTab = 'info';
+let v5Tab = 'tree';
 
 const DRAFT_STATUS = {
   draft: '待审核',
@@ -1913,15 +2005,18 @@ function wsLibLabel(lib) {
 async function loadWorkspace() {
   const box = $('ws-files');
   if (!box) return;
+  const seq = libRequestSeq;
+  const lib = activeLib;
   box.innerHTML = '<p class="empty">正在读取…</p>';
   try {
     const [data, v5data] = await Promise.all([
-      api(`/api/workspace/files?library=${activeLib}`),
+      api(`/api/v5/workspace/files?library=${lib}`),
       api('/api/v5/files').catch(() => ({ files: [] })),
     ]);
+    if (seq !== libRequestSeq || lib !== activeLib) return;
     wsV5Map = {};
     (v5data.files || []).forEach((x) => { wsV5Map[x.id] = x.counts || {}; });
-    wsFiles = (data.files || []).filter((f) => f.drafts > 0 || f.approved > 0 || f.status !== 'published');
+    wsFiles = (data.files || []).filter((f) => f.tree_exists !== false);
     $('ws-count').textContent = `${wsFiles.length} 份`;
     $('tree-count').textContent = `${wsFiles.length} 份`;
     renderWsFiles();
@@ -1956,11 +2051,9 @@ function renderWsFiles() {
     const v5c = wsV5Map[f.id];
     const parts = [f.role];
     if (v5c) {
-      parts.push(`有效率 ${Math.round((v5c.effective_text_ratio || 0) * 100)}%`, `规则 ${v5c.rule_text || 0}`, `边坡 ${v5c.slope_text || 0}`, `未解析 ${v5c.unparsed_chunk_count || 0}`);
+      parts.push(`文本覆盖率 ${Math.round((v5c.effective_text_ratio || 0) * 100)}%`, `规则 ${v5c.rule_text || 0}`, `边坡 ${v5c.slope_text || 0}`, `未解析 ${v5c.unparsed_chunk_count || 0}`);
     } else {
-      parts.push(`内容块 ${f.chunks}`);
-      if (f.library === 'rule') parts.push(`规则草稿 ${f.drafts}`, `已入库 ${f.rules}`);
-      else parts.push(`草稿 ${f.drafts}`, `边坡已入库 ${f.slopes}`);
+      parts.push('v5 解析未完成');
     }
     meta.textContent = parts.join(' · ');
     btn.append(top, meta);
@@ -1973,6 +2066,7 @@ async function openWsFile(id) {
   if (wsSelected !== id) {
     wsSelectedDrafts = new Set();
     wsTab = 'fileinfo';
+  v5Tab = 'tree';
   }
   wsSelected = id;
   document.querySelectorAll('.ws-file').forEach((el) => {
@@ -1981,16 +2075,16 @@ async function openWsFile(id) {
   const box = $('ws-detail');
   box.innerHTML = '<p class="empty">正在读取…</p>';
   try {
-    const [meta, full, draftData, v5] = await Promise.all([
-      api(`/api/workspace/files/${id}`),
-      api(`/api/knowledge/files/${id}`),
-      api(`/api/workspace/files/${id}/drafts`),
+    await ensureV5Schema();
+    const [list, v5] = await Promise.all([
+      api(`/api/v5/workspace/files?library=${activeLib}`),
       api(`/api/v5/files/${id}`).catch(() => null),
     ]);
+    const meta = (list.files || []).find((x) => x.id === id) || (v5 && v5.file) || { id };
     await ensureParadigms();
     wsMeta = meta;
-    wsFull = full;
-    wsDrafts = draftData.drafts || [];
+    wsFull = null;
+    wsDrafts = [];
     wsV5 = v5;
     renderWsDetail();
   } catch (e) {
@@ -2178,6 +2272,7 @@ const V5_FIELD_SCHEMAS = {
 
 function v5SchemaFor(pid) {
   const p = String(pid || '');
+  if (V5_SCHEMA && V5_SCHEMA[p]) return V5_SCHEMA[p];
   if (p === 'rule.misc') return V5_FIELD_SCHEMAS.misc_rule;
   if (p.startsWith('rule.')) return V5_FIELD_SCHEMAS.rule;
   if (p.startsWith('slope.')) return V5_FIELD_SCHEMAS.slope;
@@ -2257,6 +2352,42 @@ function v5ArrayEditor(parent, label, arr, itemDefs, rerender) {
     row.append(name, edit, del, up, down); wrap.appendChild(row);
   });
   parent.appendChild(wrap);
+}
+
+function openV5ItemViewer(fileId, v5, it) {
+  document.querySelectorAll('.v5-form-mask').forEach((x) => x.remove());
+  const mask = document.createElement('div'); mask.className = 'v5-form-mask';
+  const box = document.createElement('div'); box.className = 'v5-form-box';
+  const h = document.createElement('h3'); h.textContent = `查看条目 · ${it.title || ''}`;
+  const body = document.createElement('div');
+  const meta = document.createElement('p'); meta.className = 'ws-hint';
+  meta.textContent = `${it.paradigm_id || ''} · p${it.page || ''}`;
+  body.appendChild(meta);
+  const md = document.createElement('div'); md.className = 'md-body';
+  md.innerHTML = mdToHtml(v5Md(it.markdown || '', fileId));
+  body.appendChild(md);
+  const schema = v5SchemaFor(it.paradigm_id);
+  const fields = it.fields || {};
+  const dl = document.createElement('dl'); dl.className = 'kb-preview-fields';
+  schema.forEach((d) => {
+    const v = fields[d.key];
+    if (v == null || v === '' || (typeof v === 'object' && !Object.keys(v).length)) return;
+    const dt = document.createElement('dt'); dt.textContent = d.label; const dd = document.createElement('dd'); dd.textContent = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    dl.append(dt, dd);
+  });
+  if (dl.childElementCount) body.appendChild(dl);
+  (it.tables || []).forEach((t) => {
+    const tw = document.createElement('div'); tw.className = 'md-body'; tw.innerHTML = mdToHtml(t.markdown || ''); body.appendChild(tw);
+  });
+  (it.images || []).forEach((im) => {
+    if (!im || !im.file) return;
+    const img = document.createElement('img'); img.src = `/api/v5-media/${fileId}/${String(im.file).replace(/^media\//, '')}`; img.style.maxWidth = '100%'; img.style.margin = '8px 0'; img.onerror = () => img.remove(); body.appendChild(img);
+  });
+  const bar = document.createElement('div'); bar.className = 'v5-form-bar';
+  const pdf = document.createElement('button'); pdf.className = 'btn'; pdf.textContent = it.page ? `打开 PDF 第 ${it.page} 页` : '打开 PDF';
+  pdf.addEventListener('click', () => { mask.remove(); openFile(fileId, it.page, it.id); });
+  const close = document.createElement('button'); close.className = 'btn'; close.textContent = '关闭'; close.addEventListener('click', () => mask.remove());
+  bar.append(pdf, close); box.append(h, body, bar); mask.appendChild(box); document.body.appendChild(mask);
 }
 
 function openV5ItemEditor(fileId, v5, it) {
@@ -2340,33 +2471,13 @@ function renderWsV5Detail(box, f, v5) {
   refresh.className = 'btn link';
   refresh.textContent = '刷新';
   refresh.addEventListener('click', () => loadWorkspace());
-  const fill = document.createElement('button');
-  fill.className = 'btn';
-  fill.textContent = '一键填充空字段';
-  fill.addEventListener('click', async () => {
-    fillV5Defaults(v5, f);
-    try { await saveV5Object(f.id, v5); } catch (e) { alert(`保存失败：${e.message}`); }
-  });
-  actions.append(open, fill);
-  const pub = document.createElement('button');
-  pub.className = 'btn';
-  pub.textContent = f.status === 'published' ? '重新入库' : '入库';
-  pub.addEventListener('click', async () => {
-    try {
-      await api(`/api/v5/files/${f.id}/publish`, { method: 'POST', body: '{}' });
-      f.status = 'published';
-      try { wsV5 = await api(`/api/v5/files/${f.id}`); } catch (_) { }
-      renderWsDetail();
-    } catch (e) { alert(`入库失败：${e.message}`); }
-  });
-  actions.append(pub);
   actions.append(refresh);
   head.append(title, actions);
   box.appendChild(head);
 
   const tags = document.createElement('div');
   tags.className = 'ws-tags';
-  [f.library === 'rule' ? '规则库' : '边坡档案库', f.doc_type, f.standard_level, `有效率 ${Math.round((c.effective_text_ratio || 0) * 100)}%`].filter(Boolean).forEach((x) => {
+  [f.library === 'rule' ? '规则库' : '边坡档案库', f.doc_type, f.standard_level, `文本覆盖率 ${Math.round((c.effective_text_ratio || 0) * 100)}%`].filter(Boolean).forEach((x) => {
     const sp = document.createElement('span'); sp.className = 'chip'; sp.textContent = x; tags.appendChild(sp);
   });
   box.appendChild(tags);
@@ -2393,13 +2504,28 @@ function renderWsV5Detail(box, f, v5) {
   const walk = (n) => { (n.items || []).forEach((it) => itemRefs.push({ it, node: n })); (n.children || []).forEach(walk); };
   walk(v5.outline);
   const items = itemRefs.map((x) => x.it);
-  const tabsDef = [['fileinfo', '文件资料'], ['tree', '目录提纲'], ['rule', `规则草稿 ${c.rule_text || 0}`]];
-  if (f.library === 'rule') tabsDef.push(['other_rule', `其他规则文本 ${c.other_rule_text || 0}`]);
-  else tabsDef.push(['slope', `边坡草稿 ${c.slope_text || 0}`], ['info', `其他资讯 ${c.other_info_text || 0}`]);
-  tabsDef.push(['published', '已入库'], ['unparsed', `未解析内容 ${c.unparsed_chunk_count || 0}`]);
-  let tab = 'tree';
+  const isDraft = (x) => x.status !== 'published';
+  const ruleDraftN = itemRefs.filter((x) => String(x.it.paradigm_id || '').startsWith('rule.') && x.it.paradigm_id !== 'rule.misc' && isDraft(x.it)).length;
+  const otherRuleDraftN = itemRefs.filter((x) => x.it.paradigm_id === 'rule.misc' && isDraft(x.it)).length;
+  const slopeDraftN = itemRefs.filter((x) => String(x.it.paradigm_id || '').startsWith('slope.') && isDraft(x.it)).length;
+  const infoDraftN = itemRefs.filter((x) => x.it.paradigm_id === 'info.misc' && isDraft(x.it)).length;
+  const tableN = itemRefs.filter((x) => x.it.paradigm_id === 'content.table').length;
+  const imageN = itemRefs.filter((x) => x.it.paradigm_id === 'content.image').length;
+  const publishedN = itemRefs.filter((x) => x.it.status === 'published').length;
+  const tabsDef = [['fileinfo', '文件资料'], ['tree', '目录提纲']];
+  if (f.library === 'rule') {
+    tabsDef.push(['rule', `规则草稿 ${ruleDraftN}`], ['other_rule', `其他规则文本 ${otherRuleDraftN}`]);
+  } else {
+    tabsDef.push(
+      ['slope', `边坡草稿 ${slopeDraftN}`],
+      ['info', `其他资讯 ${infoDraftN + itemRefs.filter((x) => ['issue.hazard','measure.treat','relation.entity'].includes(x.it.paradigm_id) && isDraft(x.it)).length}`],
+    );
+  }
+  tabsDef.push(['table', `表格 ${tableN}`], ['image', `图片 ${imageN}`], ['published', `已入库 ${publishedN}`]);
+  let tab = v5Tab;
   const pane = document.createElement('div');
   pane.className = 'v5-ws-pane';
+  let selected = new Set();
   const renderTab = () => {
     tabs.querySelectorAll('.ws-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
     pane.innerHTML = '';
@@ -2439,6 +2565,13 @@ function renderWsV5Detail(box, f, v5) {
         ['status', '状态', f.status || ''],
         ['summary', '摘要', (v5.file && v5.file.summary) || f.summary || ''],
       ];
+      const fillBtn = document.createElement('button');
+      fillBtn.className = 'btn'; fillBtn.textContent = '一键填充本文件空字段';
+      fillBtn.addEventListener('click', async () => {
+        fillV5Defaults(v5, f);
+        try { await saveV5Object(f.id, v5); } catch (e) { alert(`保存失败：${e.message}`); }
+      });
+      pane.appendChild(fillBtn);
       const form = document.createElement('div'); form.className = 'v5-file-form';
       info.forEach(([key, label, val]) => {
         const row = document.createElement('label'); row.className = 'v5-form-row';
@@ -2495,21 +2628,54 @@ function renderWsV5Detail(box, f, v5) {
       return;
     }
     const filter = {
-      rule: (it) => String(it.paradigm_id || '').startsWith('rule.') && it.paradigm_id !== 'rule.misc',
-      slope: (it) => String(it.paradigm_id || '').startsWith('slope.'),
-      other_rule: (it) => it.paradigm_id === 'rule.misc',
+      rule: (it) => String(it.paradigm_id || '').startsWith('rule.') && it.paradigm_id !== 'rule.misc' && it.status !== 'published',
+      slope: (it) => String(it.paradigm_id || '').startsWith('slope.') && it.status !== 'published',
+      other_rule: (it) => it.paradigm_id === 'rule.misc' && it.status !== 'published',
       table: (it) => it.paradigm_id === 'content.table',
       image: (it) => it.paradigm_id === 'content.image',
-      info: (it) => it.paradigm_id === 'info.misc' || it.paradigm_id === 'info.file',
+      info: (it) => ['info.misc','info.file','issue.hazard','measure.treat','relation.entity'].includes(it.paradigm_id) && it.status !== 'published',
+      issue: (it) => it.paradigm_id === 'issue.hazard' && it.status !== 'published',
+      measure: (it) => it.paradigm_id === 'measure.treat' && it.status !== 'published',
+      relation: (it) => it.paradigm_id === 'relation.entity' && it.status !== 'published',
       published: (it) => it.status === 'published',
     }[tab];
     const list = itemRefs.filter((x) => filter(x.it));
     const box = document.createElement('div'); box.className = 'v5-array';
+    const bar = document.createElement('div'); bar.className = 'v5-array-bar';
+    const pb = document.createElement('button'); pb.className = 'btn'; pb.textContent = tab === 'published' ? '撤回所选' : '入库所选';
+    pb.addEventListener('click', async () => {
+      const ids = Array.from(selected);
+      if (!ids.length) { alert('先勾选条目'); return; }
+      const endpoint = tab === 'published' ? 'withdraw' : 'publish';
+      try {
+        await api(`/api/v5/files/${f.id}/${endpoint}`, { method: 'POST', body: JSON.stringify({ item_ids: ids }) });
+        v5Tab = endpoint === 'publish' ? 'published' : (f.library === 'rule' ? 'rule' : 'info');
+        wsV5 = await api(`/api/v5/files/${f.id}`);
+        renderWsDetail();
+      } catch (e) { alert(`操作失败：${e.message}`); }
+    });
+    const all = document.createElement('button'); all.className = 'btn link'; all.textContent = tab === 'published' ? '全部撤回' : '全部入库';
+    all.addEventListener('click', async () => {
+      const ids = list.map((x) => x.it.id).filter(Boolean);
+      if (!ids.length) return;
+      try {
+        await api(`/api/v5/files/${f.id}/${tab === 'published' ? 'withdraw' : 'publish'}`, { method: 'POST', body: JSON.stringify({ item_ids: ids }) });
+        v5Tab = tab === 'published' ? (f.library === 'rule' ? 'rule' : 'info') : 'published';
+        wsV5 = await api(`/api/v5/files/${f.id}`);
+        renderWsDetail();
+      } catch (e) { alert(`操作失败：${e.message}`); }
+    });
+    const selectAll = document.createElement('button'); selectAll.className = 'btn link'; selectAll.textContent = '全选';
+    selectAll.addEventListener('click', () => {
+      list.forEach(({ it }) => { if (it.id) selected.add(it.id); });
+      box.querySelectorAll('.v5-select').forEach((cb) => { cb.checked = true; });
+    });
+    bar.append(pb, all, selectAll); box.appendChild(bar);
     const head = document.createElement('div'); head.className = 'v5-array-head';
     const hb = document.createElement('b'); hb.textContent = `条目（${list.length}）`;
     const add = document.createElement('button'); add.className = 'btn link'; add.textContent = '新增';
     add.addEventListener('click', () => {
-      const defPid = { rule: 'rule.judge', other_rule: 'rule.misc', slope: 'slope.landslide', info: 'info.misc', published: 'rule.judge', table: 'content.table', image: 'content.image' }[tab] || 'info.misc';
+      const defPid = { rule: 'rule.judge', other_rule: 'rule.misc', slope: 'slope.landslide', info: 'info.misc', issue: 'issue.hazard', measure: 'measure.treat', relation: 'relation.entity', published: 'rule.judge', table: 'content.table', image: 'content.image' }[tab] || 'info.misc';
       const item = { paradigm_id: defPid, title: '新条目', page: null, markdown: '', fields: {}, images: [] };
       v5.outline.items = v5.outline.items || [];
       v5.outline.items.push(item);
@@ -2518,21 +2684,28 @@ function renderWsV5Detail(box, f, v5) {
     head.append(hb, add); box.appendChild(head);
     list.forEach(({ it, node }, idx) => {
       const row = document.createElement('div'); row.className = 'v5-array-row';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'v5-select';
+      cb.addEventListener('change', () => { if (cb.checked) selected.add(it.id); else selected.delete(it.id); });
       const name = document.createElement('span'); name.textContent = `条目${idx + 1}`;
       const badge = document.createElement('span'); badge.className = 'chip'; badge.textContent = it.paradigm_id || '';
       const title = document.createElement('b'); title.textContent = String(it.title || '').slice(0, 70);
-      const edit = document.createElement('button'); edit.className = 'btn link'; edit.textContent = '编辑';
+      const pageTag = document.createElement('span'); pageTag.className = 'v5-item-page'; pageTag.textContent = it.page ? `p${it.page}` : '';
+      const edit = document.createElement('button'); edit.className = 'btn link'; edit.textContent = tab === 'published' ? '预览' : '编辑';
       const del = document.createElement('button'); del.className = 'btn link'; del.textContent = '删除';
       const up = document.createElement('button'); up.className = 'btn link'; up.textContent = '上移';
       const down = document.createElement('button'); down.className = 'btn link'; down.textContent = '下移';
-      edit.addEventListener('click', () => openV5ItemEditor(f.id, v5, it));
+      edit.addEventListener('click', () => tab === 'published' ? openV5ItemViewer(f.id, v5, it) : openV5ItemEditor(f.id, v5, it));
+      const preview = document.createElement('button'); preview.className = 'btn link'; preview.textContent = '预览';
+      preview.addEventListener('click', () => openV5ItemViewer(f.id, v5, it));
       del.addEventListener('click', async () => {
         const arr = node.items || []; const i = arr.indexOf(it); if (i >= 0) arr.splice(i, 1);
         try { await saveV5Object(f.id, v5); } catch (e) { alert(e.message); }
       });
       up.addEventListener('click', async () => { const arr = node.items || []; const i = arr.indexOf(it); if (i > 0) { [arr[i - 1], arr[i]] = [arr[i], arr[i - 1]]; try { await saveV5Object(f.id, v5); } catch (e) { alert(e.message); } } });
       down.addEventListener('click', async () => { const arr = node.items || []; const i = arr.indexOf(it); if (i >= 0 && i < arr.length - 1) { [arr[i + 1], arr[i]] = [arr[i], arr[i + 1]]; try { await saveV5Object(f.id, v5); } catch (e) { alert(e.message); } } });
-      row.append(name, badge, title, edit, del, up, down); box.appendChild(row);
+      if (tab === 'published') row.append(cb, name, badge, title, pageTag, preview);
+      else row.append(cb, name, badge, title, pageTag, preview, edit, del, up, down);
+      box.appendChild(row);
     });
     pane.appendChild(box);
   };
@@ -2540,7 +2713,7 @@ function renderWsV5Detail(box, f, v5) {
   window.__v5ItemEditor = (it) => openV5ItemEditor(f.id, v5, it);
   tabsDef.forEach(([key, label]) => {
     const b = document.createElement('button'); b.className = 'ws-tab'; b.dataset.tab = key; b.textContent = label;
-    b.addEventListener('click', () => { tab = key; renderTab(); });
+    b.addEventListener('click', () => { tab = key; v5Tab = key; renderTab(); });
     tabs.appendChild(b);
   });
   box.append(tabs, pane);
@@ -2549,108 +2722,18 @@ function renderWsV5Detail(box, f, v5) {
 
 function renderWsDetail() {
   const box = $('ws-detail');
-  const f = wsMeta;
+  if (!box || !wsMeta) return;
   box.innerHTML = '';
   if (wsV5 && wsV5.outline) {
-    renderWsV5Detail(box, f, wsV5);
+    renderWsV5Detail(box, wsMeta, wsV5);
     return;
   }
-  const head = document.createElement('div');
-  head.className = 'ws-head';
-  const title = document.createElement('h2');
-  title.textContent = f.file_name;
-  const actions = document.createElement('div');
-  actions.className = 'ws-actions';
-  const open = document.createElement('button');
-  open.className = 'btn';
-  open.textContent = '打开完整资料';
-  open.addEventListener('click', () => openFile(f.id));
-  const refresh = document.createElement('button');
-  refresh.className = 'btn link';
-  refresh.textContent = '刷新';
-  refresh.addEventListener('click', () => loadWorkspace());
-  actions.append(open);
-  if (f.library === 'rule') {
-    const auto = document.createElement('button');
-    auto.className = 'btn';
-    auto.textContent = '重新抽取';
-    auto.addEventListener('click', () => extractRuleDrafts(f.id, auto));
-    actions.appendChild(auto);
-  }
-  actions.append(refresh);
-  head.append(title, actions);
-  box.appendChild(head);
-
-  const tags = document.createElement('div');
-  tags.className = 'ws-tags';
-  [wsLibLabel(f.library), f.role, f.standard_level, `草稿 ${f.drafts}`, `已入库 ${f.library === 'rule' ? f.rules : f.slopes}`].filter(Boolean).forEach((t) => {
-    const s2 = document.createElement('span');
-    s2.className = 'chip';
-    s2.textContent = t;
-    tags.appendChild(s2);
-  });
-  box.appendChild(tags);
-
-  const fields = document.createElement('div');
-  fields.className = 'ws-fields';
-  [
-    ['标准编号', f.standard_no],
-    ['页数', f.pages],
-    ['内容块', f.chunks],
-    ['字数', f.chars ? `${(f.chars / 10000).toFixed(1)} 万` : ''],
-    ['图片', f.image_pages != null ? `${f.image_pages} 页 / ${f.image_count || 0} 张` : ''],
-    ['公式', f.formula_chunks != null ? `${f.formula_chunks} 段` : ''],
-    ['边坡', f.slopes],
-    ['规则', f.rules],
-    ['草稿', f.drafts],
-    ['已入库', f.library === 'rule' ? f.rules : f.slopes],
-  ].forEach(([k, v]) => {
-    const el = wsField(k, v);
-    if (el) fields.appendChild(el);
-  });
-  box.appendChild(fields);
-
-  if (f.summary) {
-    const p = document.createElement('p');
-    p.className = 'ws-summary';
-    p.textContent = f.summary;
-    box.appendChild(p);
-  }
-
-  const tabs = document.createElement('div');
-  tabs.className = 'ws-tabs';
-  const ruleDraft = draftCount('rule', 'draft');
-  const slopeDraft = draftCount('slope', 'draft');
-  const infoDraft = draftCount('info', 'draft');
-  const defs = [['fileinfo', '文件资料']];
-  if (activeLib === 'rule') {
-    defs.push(['rule', `规则草稿${ruleDraft ? ' ' + ruleDraft : ''}`]);
-    const otherRuleDraft = draftCount('other_rule', 'draft');
-    defs.push(['other_rule', `其他规则文本${otherRuleDraft ? ' ' + otherRuleDraft : ''}`]);
-  } else {
-    defs.push(['slope', `边坡草稿${slopeDraft ? ' ' + slopeDraft : ''}`]);
-    defs.push(['info', `其他资讯${infoDraft ? ' ' + infoDraft : ''}`]);
-  }
-  defs.push(['published', '已入库']);
-  defs.push(['outline', '目录提纲']);
-  defs.forEach(([key, label]) => {
-    const b = document.createElement('button');
-    b.className = `ws-tab${wsTab === key ? ' active' : ''}`;
-    b.textContent = label;
-    b.addEventListener('click', () => {
-      wsTab = key;
-      wsSelectedDrafts = new Set();
-      renderWsDetail();
-    });
-    tabs.appendChild(b);
-  });
-  box.appendChild(tabs);
-
-  const pane = document.createElement('div');
-  pane.className = 'ws-pane';
-  pane.id = 'ws-pane';
-  box.appendChild(pane);
-  renderWsPane(pane);
+  const empty = document.createElement('div');
+  empty.className = 'ws-empty';
+  const h = document.createElement('h3'); h.textContent = 'v5 解析未完成';
+  const p = document.createElement('p'); p.textContent = '该文件当前没有可用的 v5 tree，请重新解析或查看上传失败原因。';
+  empty.append(h, p);
+  box.appendChild(empty);
 }
 
 function draftStatusChip(status) {
@@ -3372,10 +3455,16 @@ async function loadTree(publishedOnly = false) {
 async function loadCatalogFiles() {
   const box = $('catalog-files');
   if (!box) return;
+  const seq = libRequestSeq;
+  const lib = activeLib;
   box.innerHTML = '<p class="empty">正在读取…</p>';
   try {
-    const tree = await api(`/api/knowledge/tree?library=${activeLib}`);
-    const files = (tree.children || []).filter((n) => n.kind === 'file');
+    const data = await api(`/api/v5/workspace/files?library=${lib}`);
+    if (seq !== libRequestSeq || lib !== activeLib) return;
+    const q = ($('tree-query')?.value || '').trim().toLowerCase();
+    const files = (data.files || [])
+      .filter((f) => f.tree_exists !== false && (!q || String(f.file_name || '').toLowerCase().includes(q)))
+      .map((f) => ({ file_id: f.id, label: f.file_name, tree_exists: f.tree_exists }));
     $('catalog-count').textContent = `${files.length} 份`;
     if ($('tree-count')) $('tree-count').textContent = `${files.length} 份`;
     box.innerHTML = '';
@@ -3416,149 +3505,36 @@ async function openCatalogFile(fileId) {
   if (!detail) return;
   detail.innerHTML = '<p class="empty">正在读取…</p>';
   try {
-    const [data, outline, v5] = await Promise.all([
-      api(`/api/knowledge/files/${fileId}`),
-      api(`/api/knowledge/files/${fileId}/outline`).catch(() => ({ sections: [], pages: 0 })),
+    const [list, v5] = await Promise.all([
+      api(`/api/v5/workspace/files?library=${activeLib}`),
       api(`/api/v5/files/${fileId}`).catch(() => null),
     ]);
+    const meta = (list.files || []).find((x) => Number(x.id) === Number(fileId)) || {};
     detail.innerHTML = '';
-    if (v5 && v5.outline) {
-      const h = document.createElement('div');
-      h.className = 'catalog-detail-head';
-      const t = document.createElement('h2');
-      t.textContent = data.file_name;
-      const controls = document.createElement('div');
-      controls.className = 'catalog-detail-controls';
-      const openBtn = document.createElement('button');
-      openBtn.className = 'btn';
-      openBtn.textContent = '打开完整资料';
-      openBtn.addEventListener('click', () => openFile(fileId));
-      controls.append(openBtn);
-      h.append(t, controls);
-      detail.appendChild(h);
-      const tags = document.createElement('div');
-      tags.className = 'ws-tags';
-      [data.library === 'rule' ? '规则库' : '边坡档案库', data.doc_type, data.standard_level].filter(Boolean).forEach((x) => {
-        const sp = document.createElement('span'); sp.className = 'chip'; sp.textContent = x; tags.appendChild(sp);
-      });
-      detail.appendChild(tags);
-      renderV5Tree(detail, v5);
+    if (!v5 || !v5.outline) {
+      detail.innerHTML = '<div class="ws-empty"><h3>v5 解析未完成</h3><p>该文件没有可用的 v5 tree，请重新解析或查看上传失败原因。</p></div>';
       return;
     }
-    const head = document.createElement('div');
-    head.className = 'catalog-detail-head';
-    const title = document.createElement('h2');
-    title.textContent = data.file_name;
+    const h = document.createElement('div');
+    h.className = 'catalog-detail-head';
+    const t = document.createElement('h2');
+    t.textContent = meta.file_name || (v5.file || {}).name || '';
     const controls = document.createElement('div');
     controls.className = 'catalog-detail-controls';
-    const filter = document.createElement('select');
-    filter.className = 'catalog-filter';
-    filter.title = '按章节筛选内容块';
-    const open = document.createElement('button');
-    open.className = 'btn';
-    open.textContent = '打开完整资料';
-    open.addEventListener('click', () => openFile(fileId));
-    controls.append(filter, open);
-    head.append(title, controls);
-    detail.appendChild(head);
-
+    const openBtn = document.createElement('button');
+    openBtn.className = 'btn';
+    openBtn.textContent = '打开完整资料';
+    openBtn.addEventListener('click', () => openFile(fileId));
+    controls.append(openBtn);
+    h.append(t, controls);
+    detail.appendChild(h);
     const tags = document.createElement('div');
     tags.className = 'ws-tags';
-    [data.library === 'rule' ? '规则库' : '边坡档案库', data.doc_type, data.standard_level, `${data.chunks.length} 段`]
-      .filter(Boolean)
-      .forEach((t) => {
-        const c = document.createElement('span');
-        c.className = 'chip';
-        c.textContent = t;
-        tags.appendChild(c);
-      });
+    [activeLib === 'rule' ? '规则库' : '边坡档案库', meta.role, meta.parse_error].filter(Boolean).forEach((x) => {
+      const sp = document.createElement('span'); sp.className = 'chip'; sp.textContent = x; tags.appendChild(sp);
+    });
     detail.appendChild(tags);
-
-    if (data.summary) {
-      const p = document.createElement('p');
-      p.className = 'ws-summary';
-      p.textContent = data.summary;
-      detail.appendChild(p);
-    }
-
-    const sections = outline.sections || [];
-    const chunkBox = document.createElement('div');
-    chunkBox.className = 'catalog-chunks';
-    const ch = document.createElement('h3');
-    const renderChunks = (sectionIndex) => {
-      chunkBox.querySelectorAll('.catalog-chunk').forEach((el) => el.remove());
-      let list = data.chunks;
-      if (sectionIndex >= 0 && sections[sectionIndex]) {
-        const ids = new Set((sections[sectionIndex].chunks || []).map((c) => Number(c.id)));
-        list = data.chunks.filter((c) => ids.has(Number(c.id)));
-      }
-      ch.textContent = `内容块（${list.length}）`;
-      list.slice(0, 200).forEach((c, i) => {
-        const row = document.createElement('div');
-        row.className = 'catalog-chunk';
-        row.title = '点击查看完整资料';
-        const no = document.createElement('span');
-        no.className = 'chip';
-        no.textContent = `${c.code || '#' + (i + 1)} · p${c.page || '?'}`;
-        const body = document.createElement('div');
-        body.className = 'catalog-chunk-body';
-        const sum = document.createElement('p');
-        sum.className = 'catalog-chunk-summary';
-        sum.textContent = c.summary || (c.text || '').split('\n')[0] || '（无概述）';
-        const snippet = document.createElement('p');
-        snippet.className = 'catalog-chunk-text';
-        snippet.textContent = (c.text || '').replace(/\s+/g, ' ').slice(0, 160);
-        body.append(sum, snippet);
-        row.append(no, body);
-        row.addEventListener('click', () => openFile(fileId));
-        chunkBox.appendChild(row);
-      });
-    };
-    chunkBox.appendChild(ch);
-
-    filter.innerHTML = '';
-    const allOpt = document.createElement('option');
-    allOpt.value = '-1';
-    allOpt.textContent = '全部内容块';
-    filter.appendChild(allOpt);
-    sections.forEach((sec, idx) => {
-      const o = document.createElement('option');
-      o.value = String(idx);
-      o.textContent = sec.title || `第 ${idx + 1} 章`;
-      filter.appendChild(o);
-    });
-    filter.addEventListener('change', () => renderChunks(Number(filter.value)));
-    renderChunks(-1);
-
-    const outlineBox = document.createElement('div');
-    outlineBox.className = 'catalog-outline';
-    const oh = document.createElement('h3');
-    oh.textContent = `文档提纲（${sections.length} 章）`;
-    outlineBox.appendChild(oh);
-    sections.forEach((sec, idx) => {
-      const row = document.createElement('div');
-      row.className = 'catalog-sec';
-      const left = document.createElement('div');
-      left.className = 'catalog-sec-body';
-      const t = document.createElement('b');
-      t.textContent = sec.title || '';
-      const sm = document.createElement('p');
-      sm.className = 'catalog-sec-summary';
-      sm.textContent = sec.summary || '（暂无概述）';
-      left.append(t, sm);
-      const right = document.createElement('span');
-      const pages = (sec.pages || []).join('、');
-      right.textContent = pages ? `p${pages}` : '';
-      row.append(left, right);
-      row.addEventListener('click', () => {
-        filter.value = String(idx);
-        renderChunks(idx);
-        document.querySelector('.catalog-chunks')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-      outlineBox.appendChild(row);
-    });
-    detail.appendChild(outlineBox);
-    detail.appendChild(chunkBox);
+    renderV5Tree(detail, v5);
   } catch (e) {
     detail.innerHTML = `<p class="empty">读取失败：${e.message}</p>`;
   }
@@ -3812,108 +3788,99 @@ function closePreview() {
   currentFile = null;
 }
 
-async function openFile(fileId) {
+async function openFile(fileId, targetPage, targetItemId, onlyItem = false) {
+  const body = $('preview-body');
   try {
-    const [data, links, v5] = await Promise.all([
-      api(`/api/knowledge/files/${fileId}`),
-      api(`/api/knowledge/files/${fileId}/chunk-links`).catch(() => ({ published: {}, drafts: {} })),
-      api(`/api/v5/files/${fileId}`).catch(() => null),
-    ]);
-    currentFile = data;
-    $('preview-title').textContent = data.file_name;
-    $('preview-sub').textContent =
-      `${data.doc_type} · ${data.chunks.length} 段${data.summary ? ' · ' + data.summary : ''}`;
-    $('preview-delete').style.display = '';
-
-    const body = $('preview-body');
-    body.innerHTML = '';
-    if (v5 && v5.outline) {
-      renderV5Tree(body, v5);
-      $('pdf-frame').src = `/api/knowledge/files/${fileId}/pdf`;
-      const ruleBtn = $('extract-rules');
-      ruleBtn.style.display = data.library === 'rule' ? '' : 'none';
-      ruleBtn.onclick = () => extractRules(fileId);
+    const v5 = await api(`/api/v5/files/${fileId}`);
+    if (!v5 || !v5.outline) {
+      $('preview-title').textContent = 'v5 解析未完成';
+      $('preview-sub').textContent = '该文件没有可用的 v5 tree';
+      $('preview-delete').style.display = 'none';
+      $('extract-rules').style.display = 'none';
+      body.innerHTML = '<p class="empty">该文件没有可用的 v5 tree，请重新解析或查看上传失败原因。</p>';
+      $('pdf-frame').src = 'about:blank';
       $('preview-mask').classList.add('show');
       return;
     }
-    if (!data.chunks.length) {
-      body.innerHTML = '<p class="empty">这份资料还没有解析出文本。</p>';
+    currentFile = Object.assign({}, v5.file || {}, { id: fileId, file_name: (v5.file || {}).name || (v5.file || {}).file_name || '' });
+    $('preview-title').textContent = currentFile.name || currentFile.file_name || '';
+    $('preview-sub').textContent = `${currentFile.doc_type || ''}${currentFile.pages ? ' · ' + currentFile.pages + ' 页' : ''}`.replace(/^ · /, '');
+    $('preview-delete').style.display = '';
+    $('extract-rules').style.display = 'none';
+    body.innerHTML = '';
+    const focusItem = targetItemId ? findV5Item(v5, targetItemId) : null;
+    if (onlyItem && focusItem) {
+      $('preview-title').textContent = focusItem.title || currentFile.name || currentFile.file_name || '';
+      $('preview-sub').textContent = `${currentFile.name || currentFile.file_name || ''}${focusItem.page ? ` · 第 ${focusItem.page} 页` : ''}`;
+      renderV5Tree(body, filterV5Tree(v5, targetItemId), false, targetItemId);
+    } else {
+      renderV5Tree(body, v5, false, targetItemId);
     }
-
-    const pubMap = links.published || {};
-    const draftMap = links.drafts || {};
-    let showDrafts = false;
-
-    const bar = document.createElement('div');
-    bar.className = 'chunk-filter-bar';
-    const label = document.createElement('label');
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    const text = document.createElement('span');
-    text.textContent = '显示未入库内容块';
-    cb.addEventListener('change', () => {
-      showDrafts = cb.checked;
-      renderList();
-    });
-    label.append(cb, text);
-    const stat = document.createElement('span');
-    stat.className = 'chunk-filter-stat';
-    stat.textContent = `已入库内容块 ${Object.keys(pubMap).length} · 草稿内容块 ${Object.keys(draftMap).length}`;
-    bar.append(label, stat);
-    body.appendChild(bar);
-
-    const list = document.createElement('div');
-    list.className = 'chunk-list';
-    body.appendChild(list);
-
-    const renderList = () => {
-      list.innerHTML = '';
-      let lastSummary = null;
-      let shown = 0;
-      data.chunks.forEach((chunk) => {
-        const pub = pubMap[String(chunk.id)] || [];
-        const drf = draftMap[String(chunk.id)] || [];
-        if (!showDrafts && !pub.length) return;
-        const badge = pub.length ? '已入库' : '草稿';
-        list.appendChild(chunkBlock(chunk, shown + 1, lastSummary, badge, pub));
-        shown += 1;
-        if (chunk.summary) lastSummary = chunk.summary;
-      });
-      if (!shown) {
-        const p = document.createElement('p');
-        p.className = 'empty';
-        p.textContent = showDrafts ? '这份资料还没有任何内容块。' : '还没有已入库内容块；可勾选「显示未入库内容块」查看全部。';
-        list.appendChild(p);
+    const tools = document.querySelector('.preview-tools');
+    let fullBtn = document.getElementById('preview-full');
+    if (onlyItem && targetItemId) {
+      if (!fullBtn) {
+        fullBtn = document.createElement('button');
+        fullBtn.id = 'preview-full'; fullBtn.className = 'btn'; fullBtn.textContent = '查看完整资料';
+        fullBtn.addEventListener('click', () => openFile(fileId, targetPage, targetItemId, false));
+        const closeBtn = document.getElementById('preview-close');
+        tools.insertBefore(fullBtn, closeBtn);
       }
-      const outline = body.querySelector('.outline-box');
-      if (!outline && data.chunks.length) loadOutline(fileId, body);
-    };
-    renderList();
-
-    $('pdf-frame').src = `/api/knowledge/files/${fileId}/pdf`;
-    const ruleBtn = $('extract-rules');
-    ruleBtn.style.display = data.library === 'rule' ? '' : 'none';
-    ruleBtn.onclick = () => extractRules(fileId);
+    } else if (fullBtn) {
+      fullBtn.remove();
+    }
+    $('pdf-frame').src = `/api/v5/files/${fileId}/pdf?t=${Date.now()}${targetPage ? `#page=${targetPage}` : ''}`;
     $('preview-mask').classList.add('show');
   } catch (e) {
-    alert(e.message);
+    $('preview-title').textContent = 'v5 解析未完成';
+    $('preview-sub').textContent = e.message;
+    $('preview-delete').style.display = 'none';
+    $('extract-rules').style.display = 'none';
+    body.innerHTML = `<p class="empty">v5 读取失败：${e.message}</p>`;
+    $('pdf-frame').src = 'about:blank';
+    $('preview-mask').classList.add('show');
   }
+}
+
+function findV5Item(v5, itemId) {
+  let found = null;
+  const walk = (n) => {
+    for (const it of n.items || []) {
+      if (String(it.id || '') === String(itemId)) { found = it; return; }
+    }
+    if (found) return;
+    for (const ch of n.children || []) { walk(ch); if (found) return; }
+  };
+  walk((v5 && v5.outline) || {});
+  return found;
+}
+
+function filterV5Tree(v5, itemId) {
+  const clone = (n) => {
+    const items = (n.items || []).filter((it) => String(it.id || '') === String(itemId));
+    const children = (n.children || []).map(clone).filter(Boolean);
+    if (!items.length && !children.length) return null;
+    return Object.assign({}, n, { items, children });
+  };
+  const outline = clone((v5 && v5.outline) || {});
+  return Object.assign({}, v5, { outline: outline || v5.outline });
 }
 
 function v5Md(text, fileId) {
   return String(text || '').replace(/!\[([^\]]*)\]\((media\/[^)]+)\)/g, (m, alt, p) => `![${alt}](/api/v5-media/${fileId}/${p.replace(/^media\//, '')})`);
 }
 
-function renderV5Tree(container, v5, editable = false) {
+function renderV5Tree(container, v5, editable = false, focusItemId = null) {
   const fileId = (v5.file || {}).id;
   const head = document.createElement('div');
   head.className = 'v5-tree-head';
   const c = v5.counts || {};
-  head.innerHTML = `<b>解析结果</b><span>有效率 ${Math.round((c.effective_text_ratio || 0) * 100)}% · 条目 ${(c.rule_text || 0) + (c.slope_text || 0) + (c.content_table || 0) + (c.other_info_text || 0)}</span>`;
+  head.innerHTML = `<b>解析结果</b><span>文本覆盖率 ${Math.round((c.effective_text_ratio || 0) * 100)}% · 条目 ${(c.rule_text || 0) + (c.slope_text || 0) + (c.content_table || 0) + (c.other_info_text || 0)}</span>`;
   container.appendChild(head);
   const meta = document.createElement('p');
   meta.className = 'v5-tree-meta';
   meta.textContent = `大纲节点 ${c.outline_node || 0} · 规则 ${c.rule_text || 0} · 边坡 ${c.slope_text || 0} · 表格 ${c.content_table || 0} · 图片 ${c.content_image || 0}`;
+  meta.title = '文本覆盖率只统计文字页面覆盖，不代表图片、表格完整；图片/表格请查看独立标签页';
   container.appendChild(meta);
 
   const renderImages = (list) => {
@@ -3942,6 +3909,12 @@ function renderV5Tree(container, v5, editable = false) {
     if (!String(it.markdown || '').trim() && !(it.images || []).length) return null;
     const card = document.createElement('details');
     card.className = 'v5-item';
+    if (focusItemId && String(it.id || '') === String(focusItemId)) {
+      card.classList.add('v5-focus');
+      card.open = true;
+      card.style.borderLeft = '3px solid #2f6fed';
+      card.style.background = '#eef4ff';
+    }
     const sum = document.createElement('summary');
     const badge = document.createElement('span');
     badge.className = 'chip';
@@ -3967,16 +3940,95 @@ function renderV5Tree(container, v5, editable = false) {
     md.className = 'md-body';
     md.innerHTML = mdToHtml(v5Md(it.markdown || '', fileId));
     body.appendChild(md);
+    (it.tables || []).forEach((t) => {
+      const tbl = document.createElement('div');
+      tbl.className = 'md-body v5-item-table';
+      if (t.title) { const h = document.createElement('div'); h.className = 'v5-table-title'; h.textContent = t.title; tbl.appendChild(h); }
+      const box = document.createElement('div'); box.innerHTML = mdToHtml(t.markdown || ''); tbl.appendChild(box);
+      body.appendChild(tbl);
+    });
     const gal = it.paradigm_id === 'content.image' ? null : renderImages(it.images || []);
     if (gal) body.appendChild(gal);
+    if (focusItemId && String(it.id || '') === String(focusItemId)) {
+      const schema = v5SchemaFor(it.paradigm_id);
+      const dl = document.createElement('dl');
+      dl.className = 'kb-preview-fields v5-item-fields';
+      schema.forEach((d) => {
+        const val = (it.fields || {})[d.key];
+        if (val == null || val === '' || (typeof val === 'object' && !Object.keys(val).length)) return;
+        const dt = document.createElement('dt'); dt.textContent = d.label;
+        const dd = document.createElement('dd'); dd.textContent = typeof val === 'object' ? JSON.stringify(val) : String(val);
+        dl.append(dt, dd);
+      });
+      if (dl.childElementCount) body.appendChild(dl);
+    }
     card.appendChild(body);
     return card;
   };
 
+  const isMediaItem = (it) => ['content.table', 'content.image'].includes(it.paradigm_id);
+  const renderItemGroup = (items, parent) => {
+    const media = items.filter(isMediaItem);
+    const texts = items.filter((it) => !isMediaItem(it));
+    const mediaByParent = new Map();
+    media.forEach((it) => {
+      const pid = it.parent_item_id;
+      if (pid && texts.some((t) => String(t.id || '') === String(pid))) {
+        if (!mediaByParent.has(pid)) mediaByParent.set(pid, []);
+        mediaByParent.get(pid).push(it);
+      }
+    });
+    texts.forEach((it) => {
+      const card = renderItem(it);
+      if (!card) return;
+      const kids = mediaByParent.get(it.id) || [];
+      if (kids.length) {
+        const chip = document.createElement('span');
+        chip.className = 'chip v5-media-chip';
+        const nt = kids.filter((x) => x.paradigm_id === 'content.table').length;
+        const ni = kids.filter((x) => x.paradigm_id === 'content.image').length;
+        chip.textContent = [nt ? `表格 ${nt}` : '', ni ? `图片 ${ni}` : ''].filter(Boolean).join(' · ');
+        chip.addEventListener('click', (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          card.open = true;
+          const target = card.querySelector('.v5-media-children');
+          if (target) target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+        card.querySelector('summary')?.appendChild(chip);
+        const body = card.querySelector('.v5-item-body');
+        const box = document.createElement('div');
+        box.className = 'v5-media-children';
+        kids.forEach((m) => {
+          const mc = renderItem(m);
+          if (!mc) return;
+          mc.classList.add('v5-media-child');
+          const ms = mc.querySelector('summary');
+          if (ms) ms.addEventListener('click', () => {
+            card.open = true;
+            card.classList.add('v5-parent-highlight');
+            setTimeout(() => card.classList.remove('v5-parent-highlight'), 1200);
+          });
+          box.appendChild(mc);
+        });
+        if (body && box.childElementCount) body.appendChild(box);
+      }
+      parent.appendChild(card);
+    });
+    media.filter((it) => !it.parent_item_id || !texts.some((t) => String(t.id || '') === String(it.parent_item_id))).forEach((it) => {
+      const card = renderItem(it);
+      if (card) parent.appendChild(card);
+    });
+  };
+
+  const hasFocus = (node) => {
+    if (!focusItemId) return false;
+    if ((node.items || []).some((it) => String(it.id || '') === String(focusItemId))) return true;
+    return (node.children || []).some((ch) => hasFocus(ch));
+  };
   const renderNode = (node, parent, depth) => {
     const wrap = document.createElement('details');
     wrap.className = `v5-node v5-depth-${Math.min(depth, 3)}`;
-    wrap.open = false;
+    wrap.open = hasFocus(node);
     const sum = document.createElement('summary');
     const title = document.createElement('b');
     title.textContent = node.title || '';
@@ -4005,19 +4057,29 @@ function renderV5Tree(container, v5, editable = false) {
       if (depth === 0) {
         const d = document.createElement('details');
         d.className = 'v5-root-items';
+        if (focusItemId && items.some((it) => String(it.id || '') === String(focusItemId))) d.open = true;
         const ds = document.createElement('summary');
         ds.textContent = `文件级条目（${items.length}）`;
         d.appendChild(ds);
-        items.forEach((it) => { const card = renderItem(it); if (card) d.appendChild(card); });
+        renderItemGroup(items, d);
         wrap.appendChild(d);
       } else {
-        items.forEach((it) => { const card = renderItem(it); if (card) wrap.appendChild(card); });
+        renderItemGroup(items, wrap);
       }
     }
     (node.children || []).forEach((ch) => renderNode(ch, wrap, depth + 1));
     parent.appendChild(wrap);
   };
   renderNode(v5.outline, container, 0);
+  if (focusItemId) {
+    setTimeout(() => {
+      const el = container.querySelector('.v5-focus');
+      if (el) {
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        el.addEventListener('toggle', () => {}, { once: true });
+      }
+    }, 120);
+  }
 }
 
 async function loadOutline(fileId, container) {
@@ -4331,7 +4393,7 @@ async function removeFile() {
   if (!currentFile) return;
   if (!confirm(`删除「${currentFile.file_name}」及其全部内容块？`)) return;
   try {
-    await api(`/api/knowledge/files/${currentFile.id}`, { method: 'DELETE' });
+    await api(`/api/v5/files/${currentFile.id}`, { method: 'DELETE' });
     closePreview();
     loadTree();
   } catch (e) {
@@ -4374,7 +4436,7 @@ async function searchTree() {
 }
 
 /* ---------------- 设置 ---------------- */
-const ROLE_LABEL = { laya: '决策服务', embed: '文本编码', gen: '回答生成' };
+const ROLE_LABEL = { laya: '智能对话', embed: '文本识别', gen: '辅助生成' };
 
 async function loadSettings() {
   try {
@@ -4595,7 +4657,7 @@ function renderTasks() {
   const tasks = settingsData.tasks || {};
   $('task-hint').textContent = models.length ? `${models.length} 个可选` : '无模型';
 
-  Object.entries(ROLE_LABEL).forEach(([role, label]) => {
+  [['embed', ROLE_LABEL.embed], ['laya', ROLE_LABEL.laya], ['gen', ROLE_LABEL.gen]].forEach(([role, label]) => {
     const row = document.createElement('div');
     row.className = 'task-row';
 
@@ -4662,6 +4724,7 @@ function stopManagerPoll() {
 
 function openUpload() {
   activeViewId = 'manager';
+  syncLibraryUI();
   localStorage.setItem(viewStorageKey(), activeViewId);
   viewParams = {};
   crumbSelection = '';
@@ -4673,13 +4736,21 @@ function openUpload() {
 async function loadTaskQueue() {
   const box = $('task-queue');
   if (!box) return;
+  const seq = libRequestSeq;
+  const lib = activeLib;
   try {
-    const data = await api('/api/knowledge/tasks');
-    const tasks = (data.tasks || []).filter((t) => !t.library || t.library === activeLib);
+    const [taskData, fileData] = await Promise.all([
+      api('/api/v5/tasks'),
+      api(`/api/v5/workspace/files?library=${lib}`).catch(() => ({ files: [] })),
+    ]);
+    if (seq !== libRequestSeq || lib !== activeLib) return;
+    const tasks = (taskData.tasks || []).filter((t) => !t.library || t.library === lib);
+    const taskFiles = new Set(tasks.map((t) => t.file));
+    const unparsed = (fileData.files || []).filter((f) => f.tree_exists === false && !taskFiles.has(f.file_name));
     const active = tasks.filter((t) => t.status === 'queued' || t.status === 'running').length;
     box.innerHTML = '';
-    if (!tasks.length) {
-      box.innerHTML = '<p class="empty">暂无上传任务。</p>';
+    if (!tasks.length && !unparsed.length) {
+      box.innerHTML = '<p class="empty">暂无解析中的任务。</p>';
       return;
     }
     tasks.slice(0, 20).forEach((t) => {
@@ -4691,7 +4762,9 @@ async function loadTaskQueue() {
       name.textContent = t.file || t.task_id;
       const meta = document.createElement('span');
       const pct = t.progress == null ? 0 : Math.max(0, Math.min(100, Number(t.progress) || 0));
-      meta.textContent = `${pct}% · ${t.message || t.status}`;
+      const detail = t.status === 'failed' && t.error ? t.error : (t.message || t.status);
+      meta.textContent = `${pct}% · ${detail}`;
+      meta.title = t.error || t.message || '';
       const bar = document.createElement('div');
       bar.className = 'task-bar';
       const fill = document.createElement('i');
@@ -4706,7 +4779,7 @@ async function loadTaskQueue() {
         cancel.textContent = '终止';
         cancel.addEventListener('click', async () => {
           try {
-            await api(`/api/knowledge/tasks/${t.task_id}/cancel`, { method: 'POST', body: '{}' });
+            await api(`/api/v5/tasks/${t.task_id}/cancel`, { method: 'POST', body: '{}' });
             loadTaskQueue();
           } catch (e) { alert(`终止失败：${e.message}`); }
         });
@@ -4718,8 +4791,56 @@ async function loadTaskQueue() {
       del.addEventListener('click', async () => {
         if (!confirm(`从队列删除「${t.file || t.task_id}」？运行中的任务会一并终止。`)) return;
         try {
-          await api(`/api/knowledge/tasks/${t.task_id}`, { method: 'DELETE' });
+          await api(`/api/v5/tasks/${t.task_id}`, { method: 'DELETE' });
           loadTaskQueue();
+        } catch (e) { alert(`删除失败：${e.message}`); }
+      });
+      actions.appendChild(del);
+      row.append(info, actions);
+      box.appendChild(row);
+    });
+    unparsed.slice(0, 20).forEach((f) => {
+      const failed = f.parse_status === 'failed' || Boolean(f.parse_error);
+      const row = document.createElement('div');
+      row.className = `task-row${failed ? ' failed' : ''}`;
+      const info = document.createElement('div');
+      info.className = 'task-info';
+      const name = document.createElement('b');
+      name.textContent = f.file_name || `文件 ${f.id}`;
+      const meta = document.createElement('span');
+      const pct = failed ? 100 : Math.max(0, Math.min(99, Number(f.progress) || 0));
+      meta.textContent = failed
+        ? `解析失败 · ${f.parse_error || '请重新上传'}`
+        : `${pct}% · ${f.progress_message || 'v5 解析未完成'}`;
+      meta.title = f.parse_error || f.progress_message || '';
+      const bar = document.createElement('div');
+      bar.className = 'task-bar';
+      const fill = document.createElement('i');
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      info.append(name, bar, meta);
+      const actions = document.createElement('div');
+      actions.className = 'task-actions';
+      const retry = document.createElement('button');
+      retry.className = 'btn link';
+      retry.textContent = '重新解析';
+      retry.addEventListener('click', async () => {
+        try {
+          await api(`/api/v5/files/${f.id}/retry`, { method: 'POST', body: '{}' });
+          loadTaskQueue();
+        } catch (e) { alert(`重试失败：${e.message}`); }
+      });
+      actions.appendChild(retry);
+      const del = document.createElement('button');
+      del.className = 'btn link danger';
+      del.textContent = '删除';
+      del.addEventListener('click', async () => {
+        if (!confirm(`删除未解析完成的「${f.file_name || f.id}」？`)) return;
+        try {
+          await api(`/api/v5/files/${f.id}`, { method: 'DELETE' });
+          loadTaskQueue();
+          loadFileManager();
+          loadWorkspace();
         } catch (e) { alert(`删除失败：${e.message}`); }
       });
       actions.appendChild(del);
@@ -4732,17 +4853,22 @@ async function loadTaskQueue() {
   }
 }
 
+
 async function loadFileManager() {
+  syncLibraryUI();
   const box = $('file-manager');
   if (!box) return;
+  const seq = libRequestSeq;
+  const lib = activeLib;
   try {
     const [data, v5data] = await Promise.all([
-      api(`/api/workspace/files?library=${activeLib}`),
+      api(`/api/v5/workspace/files?library=${lib}`),
       api('/api/v5/files').catch(() => ({ files: [] })),
     ]);
+    if (seq !== libRequestSeq || lib !== activeLib) return;
     wsV5Map = {};
     (v5data.files || []).forEach((x) => { wsV5Map[x.id] = x.counts || {}; });
-    const files = data.files || [];
+    const files = (data.files || []).filter((f) => f.library === lib && f.tree_exists !== false);
     $('file-manager-count').textContent = `${files.length} 份`;
     box.innerHTML = '';
     if (!files.length) {
@@ -4755,13 +4881,16 @@ async function loadFileManager() {
       const name = document.createElement('b');
       name.textContent = f.file_name;
       const meta = document.createElement('span');
-      meta.textContent = `${f.library === 'rule' ? '规则库' : '边坡档案库'} · ${f.chunks} 段`;
+      const v5c = wsV5Map[f.id];
+      meta.textContent = v5c
+        ? `${f.library === 'rule' ? '规则库' : '边坡档案库'} · v5 ${v5c.total_chunk_count || 0} 页 · 规则 ${v5c.rule_text || 0} · 边坡 ${v5c.slope_text || 0}`
+        : `${f.library === 'rule' ? '规则库' : '边坡档案库'} · v5 解析未完成`;
       const actions = document.createElement('div');
       actions.className = 'task-actions';
       const dl = document.createElement('a');
       dl.className = 'btn link';
       dl.target = '_blank';
-      dl.href = `/api/knowledge/files/${f.id}/pdf?download=1`;
+      dl.href = `/api/v5/files/${f.id}/pdf?download=1`;
       dl.textContent = '下载';
       const del = document.createElement('button');
       del.className = 'btn link danger';
@@ -4769,7 +4898,7 @@ async function loadFileManager() {
       del.addEventListener('click', async () => {
         if (!confirm(`删除资料「${f.file_name}」及其全部内容块/草稿？此操作不可撤销。`)) return;
         try {
-          await api(`/api/knowledge/files/${f.id}`, { method: 'DELETE' });
+          await api(`/api/v5/files/${f.id}`, { method: 'DELETE' });
           loadFileManager();
           loadTaskQueue();
           loadWorkspace();
@@ -4836,7 +4965,7 @@ async function upload() {
 
   activeUpload = true;
   $('upload-btn').disabled = true;
-  $('upload-progress').classList.remove('hidden');
+  $('upload-progress').classList.add('hidden');
   $('upload-tasks').innerHTML = '';
   $('upload-result-list').innerHTML = '';
   $('upload-result').textContent = '';
@@ -4876,7 +5005,7 @@ async function upload() {
           const form = new FormData();
           form.append('file', file);
           form.append('library', library);
-          const task = await api('/api/upload-pdf', { method: 'POST', body: form });
+          const task = await api('/api/v5/upload-pdf', { method: 'POST', body: form });
           const final = await waitTask(task.task_id, (d) => {
             const inner = Math.max(1, Math.min(99, d.progress || 0));
             percents.set(key, inner);
@@ -4997,13 +5126,13 @@ function bind() {
   if (wsRefresh) wsRefresh.addEventListener('click', () => loadWorkspace());
 
   $('tree-refresh').addEventListener('click', () => {
-    if (currentViewId() === 'catalog') loadTree();
+    if (currentViewId() === 'catalog') loadCatalogFiles();
     else loadView(currentViewId());
   });
   $('tree-query').addEventListener('input', () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
-      if (currentViewId() === 'catalog') searchTree();
+      if (currentViewId() === 'catalog') loadCatalogFiles();
       else loadView(currentViewId());
     }, 320);
   });

@@ -33,85 +33,19 @@ def list_views():
         sess.close()
 
 
-@bp.get("/views/dictionaries")
-def dictionaries():
-    sess = current_app.session_factory()
-    try:
-        return jsonify(view_layer.dict_payload(sess))
-    finally:
-        sess.close()
-
-
-@bp.get("/views/backfill")
-def backfill_status():
-    """只读状态：当前标注覆盖率，供质量视图与调试使用。"""
-    from sqlalchemy import text
-
-    sess = current_app.session_factory()
-    try:
-        row = sess.execute(
-            text(
-                "SELECT COUNT(*) AS total, "
-                "SUM(CASE WHEN hazard_code IS NOT NULL AND hazard_code <> '未标注' THEN 1 ELSE 0 END) AS hazard, "
-                "SUM(CASE WHEN level_norm IS NOT NULL AND level_norm <> '' THEN 1 ELSE 0 END) AS level "
-                "FROM rule_lib WHERE status='active'"
-            )
-        ).mappings().first()
-        return jsonify({k: (row[k] or 0) for k in row.keys()})
-    finally:
-        sess.close()
-
-
-@bp.get("/views/annotate")
-def annotate_status():
-    """标注覆盖率：案例库边坡 / 片段标签是否已就绪。"""
-    from db.annotate import check_annotations
-
-    sess = current_app.session_factory()
-    try:
-        return jsonify(check_annotations(sess))
-    finally:
-        sess.close()
-
-
-@bp.post("/views/annotate")
-def annotate_run():
-    """重跑案例库标注（默认只处理还没有边坡的文件；force=true 全量重算）。"""
-    from db.annotate import annotate_pending
-
-    payload = request.get_json(silent=True) or {}
-    force = bool(payload.get("force"))
-    sess = current_app.session_factory()
-    try:
-        result = annotate_pending(sess, force=force)
-        return jsonify({"ok": True, **{k: v for k, v in result.items() if k != "details"},
-                        "files": result.get("files", 0)})
-    except Exception as exc:  # noqa: BLE001
-        return jsonify({"ok": False, "detail": str(exc)[:300]}), 500
-    finally:
-        sess.close()
-
-
-@bp.post("/views/backfill")
-def backfill_run():
-    """重跑自动标注（可重复执行；不会清除人工标签）。"""
-    sess = current_app.session_factory()
-    try:
-        stats = view_layer.backfill_rules(sess)
-        return jsonify({"ok": True, **stats})
-    except Exception as exc:  # noqa: BLE001 - 回填失败要能看到原因
-        return jsonify({"ok": False, "detail": str(exc)[:300]}), 500
-    finally:
-        sess.close()
-
-
 @bp.get("/views/preview")
 def preview():
     """条目预览：规则 → 原文片段；边坡 → 证据片段，均可跳到 PDF 对应页。"""
     kind = request.args.get("kind")
-    item_id = request.args.get("id", type=int)
-    if not kind or not item_id:
+    raw_id = request.args.get("id", "")
+    item_id = int(raw_id) if str(raw_id).isdigit() else None
+    if not kind or not str(raw_id):
         return jsonify({"detail": "缺少 kind 或 id"}), 400
+    if item_id is None:
+        payload = view_layer.preview_v5_item(str(raw_id), kind)
+        if payload is None:
+            return jsonify({"detail": "条目不存在"}), 404
+        return jsonify(payload)
     sess = current_app.session_factory()
     try:
         if kind == "rule":

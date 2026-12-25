@@ -1,0 +1,1286 @@
+{
+  "file.standard": {
+    "name": "标准规范",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "file.survey": {
+    "name": "勘察报告",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "file.design": {
+    "name": "设计文件",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "file.assess": {
+    "name": "评估报告",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "file.monitor": {
+    "name": "监测/巡查",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "rule.misc": {
+    "name": "其他规则文本",
+    "target": "other_rule",
+    "fields": [
+      {
+        "key": "title",
+        "label": "标题",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "text_type",
+        "label": "文本类型",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "条文",
+          "条款",
+          "说明",
+          "其他"
+        ]
+      },
+      {
+        "key": "applicable_object",
+        "label": "适用对象",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "source_spec",
+        "label": "来源",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "conclusion",
+        "label": "规则结论",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "content",
+        "label": "正文",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "file_id",
+        "label": "所属文件",
+        "type": "int",
+        "required": false
+      }
+    ]
+  },
+  "info.misc": {
+    "name": "其他资讯",
+    "target": "info",
+    "fields": [
+      {
+        "key": "title",
+        "label": "标题",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "info_type",
+        "label": "资讯类型",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "通知",
+          "制度",
+          "新闻",
+          "监测",
+          "其他"
+        ]
+      },
+      {
+        "key": "source_org",
+        "label": "来源单位",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "info_date",
+        "label": "日期",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "content",
+        "label": "正文",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "file_id",
+        "label": "所属文件",
+        "type": "int",
+        "required": false
+      }
+    ]
+  },
+  "structure.clause": {
+    "name": "章节条款",
+    "target": "structure",
+    "fields": [
+      {
+        "key": "number",
+        "label": "编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "title",
+        "label": "标题",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "level",
+        "label": "层级",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页码",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "text",
+        "label": "正文",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "rule.judge": {
+    "name": "判定规则",
+    "target": "rule",
+    "fields": [
+      {
+        "key": "rule_text",
+        "label": "规则条目",
+        "type": "longtext",
+        "required": true
+      },
+      {
+        "key": "clause_no",
+        "label": "规则依据（条款）",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "applicable_object",
+        "label": "适用对象",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "conclusion",
+        "label": "规则结论",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "ordinal",
+        "label": "序号",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "适用灾害",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level",
+        "label": "原始等级",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "condition_json",
+        "label": "条件结构",
+        "type": "json",
+        "required": false
+      }
+    ]
+  },
+  "rule.grade": {
+    "name": "分级规则",
+    "target": "rule",
+    "fields": [
+      {
+        "key": "rule_text",
+        "label": "规则条目",
+        "type": "longtext",
+        "required": true
+      },
+      {
+        "key": "clause_no",
+        "label": "规则依据（条款）",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "applicable_object",
+        "label": "适用对象",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "conclusion",
+        "label": "规则结论",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "ordinal",
+        "label": "序号",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "适用灾害",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level",
+        "label": "原始等级",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "condition_json",
+        "label": "条件结构",
+        "type": "json",
+        "required": false
+      }
+    ]
+  },
+  "rule.treat": {
+    "name": "处置规则",
+    "target": "rule",
+    "fields": [
+      {
+        "key": "rule_text",
+        "label": "规则条目",
+        "type": "longtext",
+        "required": true
+      },
+      {
+        "key": "clause_no",
+        "label": "规则依据（条款）",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "applicable_object",
+        "label": "适用对象",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "conclusion",
+        "label": "规则结论",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "ordinal",
+        "label": "序号",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "适用灾害",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level",
+        "label": "原始等级",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "condition_json",
+        "label": "条件结构",
+        "type": "json",
+        "required": false
+      }
+    ]
+  },
+  "slope.landslide": {
+    "name": "滑坡",
+    "target": "slope",
+    "fields": [
+      {
+        "key": "code",
+        "label": "边坡编号",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "route",
+        "label": "所属道路",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "station",
+        "label": "桩号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "灾害类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "basic_info",
+        "label": "基本情况",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "damage_features",
+        "label": "破坏特征",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "cause_mechanism",
+        "label": "成因机制",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "stability",
+        "label": "稳定性研判",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_type",
+        "label": "风险类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level_norm",
+        "label": "风险等级",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "高",
+          "中",
+          "低",
+          "待评估"
+        ]
+      }
+    ]
+  },
+  "slope.rockfall": {
+    "name": "崩塌/危岩",
+    "target": "slope",
+    "fields": [
+      {
+        "key": "code",
+        "label": "边坡编号",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "route",
+        "label": "所属道路",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "station",
+        "label": "桩号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "灾害类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "basic_info",
+        "label": "基本情况",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "damage_features",
+        "label": "破坏特征",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "cause_mechanism",
+        "label": "成因机制",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "stability",
+        "label": "稳定性研判",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_type",
+        "label": "风险类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level_norm",
+        "label": "风险等级",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "高",
+          "中",
+          "低",
+          "待评估"
+        ]
+      }
+    ]
+  },
+  "slope.debris": {
+    "name": "泥石流",
+    "target": "slope",
+    "fields": [
+      {
+        "key": "code",
+        "label": "边坡编号",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "route",
+        "label": "所属道路",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "station",
+        "label": "桩号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "灾害类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "basic_info",
+        "label": "基本情况",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "damage_features",
+        "label": "破坏特征",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "cause_mechanism",
+        "label": "成因机制",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "stability",
+        "label": "稳定性研判",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_type",
+        "label": "风险类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level_norm",
+        "label": "风险等级",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "高",
+          "中",
+          "低",
+          "待评估"
+        ]
+      }
+    ]
+  },
+  "slope.flood": {
+    "name": "水毁",
+    "target": "slope",
+    "fields": [
+      {
+        "key": "code",
+        "label": "边坡编号",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "route",
+        "label": "所属道路",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "station",
+        "label": "桩号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "hazard_type",
+        "label": "灾害类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "basic_info",
+        "label": "基本情况",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "damage_features",
+        "label": "破坏特征",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "cause_mechanism",
+        "label": "成因机制",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "stability",
+        "label": "稳定性研判",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_type",
+        "label": "风险类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "risk_level_norm",
+        "label": "风险等级",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "高",
+          "中",
+          "低",
+          "待评估"
+        ]
+      }
+    ]
+  },
+  "file.investigate": {
+    "name": "调查/勘查文件",
+    "target": "file",
+    "fields": [
+      {
+        "key": "file_name",
+        "label": "文件名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "role",
+        "label": "资料类型",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "standard_level",
+        "label": "标准级别",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "国标",
+          "行标",
+          "团标",
+          "地方",
+          "其他"
+        ]
+      },
+      {
+        "key": "standard_no",
+        "label": "标准编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_pages",
+        "label": "图片页数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "image_count",
+        "label": "图片张数",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "formula_chunks",
+        "label": "公式段落",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "summary",
+        "label": "摘要",
+        "type": "longtext",
+        "required": false
+      },
+      {
+        "key": "investigation_scope",
+        "label": "调查范围",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "structure.chapter": {
+    "name": "章",
+    "target": "structure",
+    "fields": [
+      {
+        "key": "number",
+        "label": "编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "title",
+        "label": "标题",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "level",
+        "label": "层级",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页码",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "text",
+        "label": "正文",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "structure.section": {
+    "name": "节",
+    "target": "structure",
+    "fields": [
+      {
+        "key": "number",
+        "label": "编号",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "title",
+        "label": "标题",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "level",
+        "label": "层级",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "pages",
+        "label": "页码",
+        "type": "text",
+        "required": false
+      },
+      {
+        "key": "text",
+        "label": "正文",
+        "type": "longtext",
+        "required": false
+      }
+    ]
+  },
+  "content.table": {
+    "name": "表格",
+    "target": "content",
+    "fields": [
+      {
+        "key": "title",
+        "label": "表名",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "page",
+        "label": "页码",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "markdown",
+        "label": "表格 Markdown",
+        "type": "longtext",
+        "required": true
+      }
+    ]
+  },
+  "content.image": {
+    "name": "图片",
+    "target": "content",
+    "fields": [
+      {
+        "key": "file",
+        "label": "图片文件",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "page",
+        "label": "页码",
+        "type": "int",
+        "required": false
+      },
+      {
+        "key": "bbox",
+        "label": "位置框",
+        "type": "json",
+        "required": false
+      }
+    ]
+  },
+  "issue.hazard": {
+    "name": "灾害问题",
+    "target": "issue",
+    "fields": [
+      {
+        "key": "hazard_type",
+        "label": "灾害类型",
+        "type": "enum",
+        "required": true,
+        "options": [
+          "滑坡",
+          "崩塌",
+          "泥石流",
+          "水毁",
+          "其他"
+        ]
+      },
+      {
+        "key": "description",
+        "label": "描述",
+        "type": "longtext",
+        "required": true
+      },
+      {
+        "key": "risk_level",
+        "label": "风险等级",
+        "type": "enum",
+        "required": false,
+        "options": [
+          "高",
+          "中",
+          "低",
+          "待评估"
+        ]
+      },
+      {
+        "key": "page",
+        "label": "页码",
+        "type": "int",
+        "required": false
+      }
+    ]
+  },
+  "measure.treat": {
+    "name": "处治措施",
+    "target": "measure",
+    "fields": [
+      {
+        "key": "measure_type",
+        "label": "措施类型",
+        "type": "enum",
+        "required": true,
+        "options": [
+          "监测",
+          "排水",
+          "支挡",
+          "防护",
+          "其他"
+        ]
+      },
+      {
+        "key": "description",
+        "label": "说明",
+        "type": "longtext",
+        "required": true
+      },
+      {
+        "key": "page",
+        "label": "页码",
+        "type": "int",
+        "required": false
+      }
+    ]
+  },
+  "relation.entity": {
+    "name": "实体关系",
+    "target": "relation",
+    "fields": [
+      {
+        "key": "source",
+        "label": "源实体",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "target",
+        "label": "目标实体",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "relation",
+        "label": "关系",
+        "type": "text",
+        "required": true
+      },
+      {
+        "key": "page",
+        "label": "页码",
+        "type": "int",
+        "required": false
+      }
+    ]
+  }
+}

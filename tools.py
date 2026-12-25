@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 # ---------------------------------------------------------------- 工具定义
 
@@ -158,24 +157,6 @@ TOOLS: list[dict] = [
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "pdf_text_parse",
-            "description": "把 PDF 整理成提纲并写入知识库（全文 OCR、模型纠错排版、按概要分片）。通常由上传接口触发，模型一般不需要主动调用。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "project_id": {"type": "string", "description": "项目标识"},
-                    "file_path": {"type": "string", "description": "文件路径"},
-                    "doc_type": {"type": "string", "enum": ["rule", "case"], "description": "资料类型"},
-                    "original_name": {"type": "string", "description": "原始文件名，用于展示"},
-                    "library": {"type": "string", "enum": ["rule", "doc"], "description": "归入规则库还是资料库"},
-                },
-                "required": ["project_id", "file_path"],
-            },
-        },
-    },
 ]
 
 
@@ -190,6 +171,10 @@ def _evidence_of(chunks: list[dict]) -> list[dict]:
             "clause": c.get("clause"),
             "text": (c.get("text") or "")[:180],
             "chunk_id": c.get("chunk_id"),
+            "file_id": c.get("file_id"),
+            "item_id": c.get("item_id"),
+            "paradigm_id": c.get("paradigm_id"),
+            "page_end": c.get("page_end"),
         }
         for c in chunks
         if c.get("text") or c.get("page") is not None
@@ -218,120 +203,87 @@ def _embed_query(ctx, text: str) -> list[float] | None:
 
 
 def _rag_retrieve(ctx, args: dict) -> dict:
-    from db.models import DocChunk, FileMeta
-    from db.vector import open_store
+    from v5.retrieval import search as v5_search
 
     query = (args.get("query") or "").strip()
     if not query:
         return {"ok": False, "summary": "缺少 query 参数", "data": {}, "evidence": []}
     top_k = int(args.get("top_k") or ctx.settings.retrieve_top_k)
-
-    vector = _embed_query(ctx, query)
-    if vector is None:
-        return {
-            "ok": False,
-            "summary": "编码服务不可用，暂时无法做语义检索",
-            "data": {},
-            "evidence": [],
-        }
-
-    store, _ = open_store(ctx.settings.sqlite_path)
-    try:
-        hits = store.knn(vector, top_k)
-    finally:
-        store.conn.close()
-
-    chunks: list[dict] = []
-    sess = ctx.session_factory()
-    try:
-        for chunk_id, similarity in hits:
-            row = sess.get(DocChunk, chunk_id)
-            if row is None:
-                continue
-            meta = sess.get(FileMeta, row.file_meta_id)
-            chunks.append(
-                {
-                    "chunk_id": chunk_id,
-                    "text": row.chunk_text,
-                    "page": row.page,
-                    "clause": row.clause,
-                    "similarity": similarity,
-                    "spec": meta.file_name if meta else None,
-                    "doc_type": meta.doc_type if meta else None,
-                }
-            )
-    finally:
-        sess.close()
-
+    chunks = v5_search(query, top_k=top_k)
     return {
         "ok": True,
-        "summary": f"检索到 {len(chunks)} 条相关段落。",
+        "summary": f"检索到 {len(chunks)} 条相关条目。",
         "data": {"chunks": chunks},
         "evidence": _evidence_of(chunks),
     }
 
 
 def _rule_match(ctx, args: dict) -> dict:
+    from v5.retrieval import iter_items
+
     slope_no = (args.get("slope_no") or "").strip()
     hazard_type = (args.get("hazard_type") or "").strip()
     params = args.get("params") or {}
     if not slope_no or not hazard_type:
         return {"ok": False, "summary": "缺少 slope_no 或 hazard_type", "data": {}, "evidence": []}
 
-    result = ctx.executor.run_skill(
-        "rule_match", [slope_no, hazard_type, json.dumps(params, ensure_ascii=False)]
-    )
-    data = result.data or {}
-    if result.status == "need_input":
-        missing = data.get("missing") or []
+    candidates = []
+    for item in iter_items(library="rule"):
+        pid = item.get("paradigm_id") or ""
+        if pid == "rule.misc":
+            continue
+        fields = item.get("fields") or {}
+        text = " ".join([
+            item.get("title") or "", item.get("markdown") or "",
+            str(fields.get("hazard_type") or ""), str(fields.get("conclusion") or ""),
+            str(fields.get("rule_text") or ""), str(fields.get("clause_no") or ""),
+        ]).lower()
+        score = 0
+        if hazard_type.lower() in text:
+            score += 5
+        if slope_no.lower() in text:
+            score += 3
+        for k, v in params.items():
+            if f"{k}={v}".lower() in text:
+                score += 2
+        if score:
+            candidates.append((score, item))
+    candidates.sort(key=lambda x: -x[0])
+    if not candidates:
         return {
-            "ok": False,
-            "summary": f"缺少判定参数：{', '.join(missing) or '未知'}",
-            "data": {"missing": missing},
+            "ok": True,
+            "summary": "v5 规则库中没有命中该工点的规则，未给出等级。",
+            "data": {"matched": False, "slope_no": slope_no, "hazard_type": hazard_type},
             "evidence": [],
         }
-    if result.status != "ok":
-        return {"ok": False, "summary": "规则匹配失败", "data": data, "evidence": []}
-
-    matched = data.get("matched")
-    level = data.get("level")
-    basis = data.get("basis") or {}
-    summary = (
-        f"命中规则：{data.get('hit')}，判定为 {level}。"
-        if matched
-        else "规则库未命中，无法给出等级。"
-    )
-    evidence = []
-    if matched and (basis.get("clause") or basis.get("spec")):
-        evidence.append(
-            {
-                "spec": basis.get("spec"),
-                "clause": basis.get("clause"),
-                "page": None,
-                "text": data.get("hit"),
-            }
-        )
+    _, item = candidates[0]
+    fields = item.get("fields") or {}
+    hit = fields.get("rule_text") or item.get("markdown") or item.get("title") or ""
+    level = fields.get("conclusion") or fields.get("risk_level") or fields.get("level") or "待判定"
+    evidence = [{
+        "spec": item.get("file_name"),
+        "page": item.get("page"),
+        "clause": fields.get("clause_no") or "",
+        "text": hit[:300],
+        "file_id": item.get("file_id"),
+        "item_id": item.get("item_id"),
+        "paradigm_id": item.get("paradigm_id"),
+    }]
     return {
         "ok": True,
-        "summary": summary,
-        "data": {"matched": matched, "level": level, "grade": data.get("grade"), "hit": data.get("hit"), "basis": basis},
+        "summary": f"命中 v5 规则：{item.get('title') or '未命名规则'}",
+        "data": {"matched": True, "level": level, "hit": hit, "slope_no": slope_no, "hazard_type": hazard_type, "basis": {"spec": item.get("file_name"), "clause": fields.get("clause_no") or ""}},
         "evidence": evidence,
     }
 
-
 def _knowledge_search(ctx, args: dict) -> dict:
-    from core.tree_rag import lexical_search
+    from v5.retrieval import search as v5_search
 
     query = (args.get("query") or "").strip()
     if not query:
         return {"ok": False, "summary": "缺少 query 参数", "data": {}, "evidence": []}
     top_k = int(args.get("top_k") or 8)
-
-    sess = ctx.session_factory()
-    try:
-        rows = lexical_search(sess, query, top_k)
-    finally:
-        sess.close()
+    rows = v5_search(query, top_k=top_k)
     return {
         "ok": True,
         "summary": f"关键词命中 {len(rows)} 条。",
@@ -341,17 +293,10 @@ def _knowledge_search(ctx, args: dict) -> dict:
 
 
 def _knowledge_tree(ctx, args: dict) -> dict:
-    from core.tree_rag import build_tree, count_leaves
+    from v5.retrieval import tree_summary
 
-    sess = ctx.session_factory()
-    try:
-        tree = build_tree(sess)
-    finally:
-        sess.close()
-
-    lines = []
-    for file_node in tree.get("children", []):
-        lines.append(f"{file_node['label']}（{count_leaves(file_node)} 段）")
+    tree = tree_summary()
+    lines = [f"{node['label']}（{node.get('chunks', 0)} 条）" for node in tree.get("children", [])]
     summary = "\n".join(lines) if lines else "知识库为空。"
     return {"ok": True, "summary": summary, "data": {"tree": tree}, "evidence": []}
 
@@ -442,49 +387,6 @@ def _skill_step(ctx, args: dict) -> dict:
     }
 
 
-def _pdf_text_parse(ctx, args: dict) -> dict:
-    project_id = (args.get("project_id") or "").strip()
-    file_path = (args.get("file_path") or "").strip()
-    if not project_id or not file_path:
-        return {"ok": False, "summary": "缺少 project_id 或 file_path", "data": {}, "evidence": []}
-    if not Path(file_path).exists():
-        return {"ok": False, "summary": f"文件不存在：{file_path}", "data": {}, "evidence": []}
-
-    call_args = [project_id, file_path]
-    if args.get("doc_type"):
-        call_args.append(str(args["doc_type"]))
-    else:
-        call_args.append("")
-    if args.get("original_name"):
-        call_args.append(str(args["original_name"]))
-    if args.get("library"):
-        call_args.append(str(args["library"]))
-    env_extra = {}
-    task_id = getattr(ctx, "task_id", None)
-    if task_id:
-        env_extra = {"SLOPE_TASK_ID": task_id, "SLOPE_PROGRESS_DIR": "data/progress"}
-    result = ctx.executor.run_skill("pdf_outline", call_args, env_extra=env_extra)
-    if result.status != "ok":
-        detail = (result.data or {}).get("message") or (result.data or {}).get("error") or ""
-        return {
-            "ok": False,
-            "summary": f"解析失败：{detail}" if detail else "解析失败",
-            "data": result.data,
-            "evidence": [],
-        }
-
-    data = result.data or {}
-    if data.get("cancelled"):
-        return {"ok": False, "summary": "任务已取消，未写入任何片段。", "data": data, "evidence": []}
-    return {
-        "ok": True,
-        "summary": (
-            f"整理完成：{data.get('sections', 0)} 章 / {data.get('chunks', 0)} 个片段，"
-            f"{data.get('pages', 0)} 页（OCR {data.get('ocr_pages', 0)} 页）。"
-        ),
-        "data": data,
-        "evidence": [],
-    }
 
 
 def _risk_assess(ctx, args: dict) -> dict:
@@ -581,7 +483,6 @@ _IMPL = {
     "knowledge_search": _knowledge_search,
     "knowledge_tree": _knowledge_tree,
     "chat_memory": _chat_memory,
-    "pdf_text_parse": _pdf_text_parse,
     "skill_guide": _skill_guide,
     "skill_step": _skill_step,
     "risk_assess": _risk_assess,

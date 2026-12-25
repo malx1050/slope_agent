@@ -3,23 +3,23 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import sys
 import time
-from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from core.user_settings import UserSettings  # noqa: E402
-from db.extract_auto import pick_imass  # noqa: E402
 from v5.layout import parse_pdf  # noqa: E402
 from v5.matcher import match_nodes  # noqa: E402
+from v5.model_pick import pick_imass  # noqa: E402
 from v5.outline import build_outline  # noqa: E402
 
-DB = ROOT / "data/sqlite/slope_before_outline.db"
+DB = ROOT / "data/sqlite/slope.db"
 OUT = ROOT / "logs/v5-all"
 
 
@@ -60,13 +60,130 @@ def ocr_tables(pages_text):
     out = []
     for page, text in pages_text.items():
         lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+        # 1) legacy text table heuristic
         for i, line in enumerate(lines):
             if re.match(r"^表\s*\d", line):
                 t = _parse_ocr_table(lines, i)
                 if t:
                     out.append({"page": page, **t})
+        out.extend(_fcel_tables(text, page))
+        out.extend(_loc_tables(text, page))
+        # 2) GFM tables directly emitted by OCR
+        i = 0
+        while i + 1 < len(lines):
+            head, sep = lines[i], lines[i + 1]
+            if "|" in head and "|" in sep and re.match(r"^\|?\s*:?-{2,}", sep):
+                rows = []
+                j = i + 2
+                while j < len(lines) and "|" in lines[j]:
+                    rows.append(lines[j])
+                    j += 1
+                if rows:
+                    def _p(line):
+                        line = line.strip()
+                        return line if line.startswith("|") else "| " + line + " |"
+                    title = lines[i - 1] if i > 0 and "|" not in lines[i - 1] else f"表 p{page}-{len(out) + 1}"
+                    out.append({"page": page, "title": title[:120], "markdown": "\n".join([_p(head), _p(sep)] + [_p(r) for r in rows])})
+                    i = j
+                    continue
+            i += 1
     return out
 
+
+
+def _fcel_tables(text, page):
+    if "<fcel>" not in (text or "") and "<nl>" not in (text or ""):
+        return []
+    norm = (text or "").replace("<nl>", "\n").replace("<fcel>", "|").replace("<ecel>", "|").replace("<lcel>", "|").replace("<ucel>", "|")
+    norm = re.sub(r"<[^>]+>", "", norm)
+    rows = []
+    for line in norm.splitlines():
+        line = line.strip()
+        if "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if any(cells):
+            rows.append(cells)
+    if len(rows) < 2:
+        return []
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    md = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join("---" for _ in range(width)) + " |"]
+    for r in rows[1:]:
+        md.append("| " + " | ".join(r) + " |")
+    return [{"page": page, "title": f"表 p{page}-{len(rows)}行", "markdown": "\n".join(md)}]
+
+
+def _loc_tables(text, page):
+    """Parse OCR <|LOC_x|> boxes into tables by row/column coordinates."""
+    lines = []
+    for raw in (text or "").splitlines():
+        raw = raw.strip()
+        if "<|LOC_" not in raw:
+            continue
+        vals = [int(x) for x in re.findall(r"LOC_(\d+)", raw)]
+        if len(vals) < 8:
+            continue
+        label = re.sub(r"<\|LOC_\d+\|>", "", raw).strip()
+        if not label:
+            continue
+        x0, y0, x1, y1 = vals[0], vals[1], vals[2], vals[5]
+        lines.append({"text": label, "x0": x0, "x1": x1, "y0": y0, "y1": y1})
+    if not lines:
+        return []
+    lines.sort(key=lambda z: (z["y0"], z["x0"]))
+    bands = []
+    for ln in lines:
+        if bands and abs(ln["y0"] - bands[-1][0]["y0"]) <= 8:
+            bands[-1].append(ln)
+        else:
+            bands.append([ln])
+    out = []
+    i = 0
+    while i < len(bands):
+        if len(bands[i]) < 2:
+            i += 1
+            continue
+        group = [bands[i]]
+        j = i + 1
+        while j < len(bands) and len(bands[j]) >= 2:
+            # require roughly same x columns
+            xs_prev = sorted(round((c["x0"] + c["x1"]) / 2 / 20) for c in group[-1])
+            xs_new = sorted(round((c["x0"] + c["x1"]) / 2 / 20) for c in bands[j])
+            if len(xs_prev) == len(xs_new) and all(abs(a - b) <= 2 for a, b in zip(xs_prev, xs_new, strict=False)):
+                group.append(bands[j])
+                j += 1
+            else:
+                break
+        if len(group) >= 2:
+            rows = []
+            all_cells = [c for row in group for c in row]
+            # cluster columns by x-center
+            centers = sorted({round((c["x0"] + c["x1"]) / 2) for c in all_cells})
+            cols = []
+            for x in centers:
+                if cols and abs(x - cols[-1]) <= 25:
+                    continue
+                cols.append(x)
+            if len(cols) >= 2:
+                for row in group:
+                    cells = [""] * len(cols)
+                    for c in row:
+                        idx = min(range(len(cols)), key=lambda k: abs((c["x0"] + c["x1"]) / 2 - cols[k]))
+                        cells[idx] = (cells[idx] + " " + c["text"]).strip()
+                    rows.append(cells)
+                width = len(cols)
+                md = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join("---" for _ in range(width)) + " |"]
+                for row in rows[1:]:
+                    md.append("| " + " | ".join(row) + " |")
+                title = f"表 p{page}-{len(out) + 1}"
+                top_y = group[0][0]["y0"]
+                before = [c for c in lines if c["y0"] < top_y and c["text"].startswith("表")]
+                if before:
+                    title = max(before, key=lambda z: z["y0"])["text"][:120]
+                out.append({"page": page, "title": title, "markdown": "\n".join(md)})
+        i = max(j, i + 1)
+    return out
 
 def deepest(nodes, page):
     best = None
@@ -86,15 +203,16 @@ def walk(nodes, fn):
         walk(n.get("children") or [], fn)
 
 
-def main():
+def main(file_ids=None, progress=None):
     OUT.mkdir(parents=True, exist_ok=True)
     status_file = OUT / "status.json"
     status = json.loads(status_file.read_text(encoding="utf-8")) if status_file.exists() else {}
     llm = pick_imass(UserSettings(str(ROOT / "data/settings.json")))
-    conn = sqlite3.connect(DB)
+    db_path = Path(os.environ.get("V5_DB_PATH", str(DB)))
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     files = conn.execute("SELECT * FROM file_meta ORDER BY id").fetchall()
-    arg_ids = {int(x) for x in sys.argv[1:] if x.isdigit()}
+    arg_ids = set(file_ids or [int(x) for x in sys.argv[1:] if x.isdigit()])
     if arg_ids:
         files = [f for f in files if int(f["id"]) in arg_ids]
     for f in files:
@@ -110,30 +228,41 @@ def main():
                 raise FileNotFoundError(f["file_path"])
             out = OUT / str(fid)
             out.mkdir(parents=True, exist_ok=True)
-            layout = parse_pdf(f["file_path"], str(out))
+            if progress:
+                progress(5, "v5 正在识别 PDF 页面…")
+            def _page_progress(done, total, _progress=progress):
+                if _progress:
+                    _progress(5 + int(30 * done / max(1, total)), f"v5 正在识别页面 {done}/{total}")
+            layout = parse_pdf(f["file_path"], str(out), progress=_page_progress)
             (out / "layout.json").write_text(json.dumps(layout, ensure_ascii=False, indent=2), encoding="utf-8")
-            chunks = conn.execute(
-                "SELECT page, chunk_text FROM doc_chunk WHERE file_meta_id=? ORDER BY chunk_idx", (fid,)
-            ).fetchall()
-            pages_text = defaultdict(str)
-            for c in chunks:
-                pages_text[int(c["page"] or 1)] += (c["chunk_text"] or "") + "\n"
-            # 扫描页没有文字层时，使用已有 OCR 文本
-            has_chunks = any((c["chunk_text"] or "").strip() for c in chunks)
-            for p in layout["pages"]:
-                # 有库内文本时全部使用同一口径；没有 chunk 的文件才用 PDF 文本
-                if has_chunks:
-                    p["text"] = pages_text.get(p["page"], "")
-                elif len((p.get("text") or "").strip()) < 40:
-                    p["text"] = pages_text.get(p["page"], "")
             tables = ocr_tables({p["page"]: p["text"] for p in layout["pages"]})
+            for _p in layout["pages"]:
+                for _t in _p.get("tables") or []:
+                    if _t.get("markdown"):
+                        tables.append({"page": _p["page"], "title": f"表 p{_p['page']}", "markdown": _t["markdown"]})
+            _seen_tables = set()
+            _dedup = []
+            for _t in tables:
+                _key = (_t.get("page"), (_t.get("markdown") or "").strip())
+                if _key in _seen_tables:
+                    continue
+                _seen_tables.add(_key)
+                _dedup.append(_t)
+            tables = _dedup
+            if progress:
+                progress(35, "v5 正在生成章节大纲…")
             outline = build_outline(layout, llm)
             if not outline:
                 outline = [{"level": 1, "title": f["file_name"], "summary": "文档总览", "page_start": 1, "page_end": layout.get("page_count") or 1}]
             elif len(outline) == 1:
                 outline[0]["page_end"] = layout.get("page_count") or outline[0]["page_end"]
             # 模型按大纲节点重新抽取（低覆盖章节的补充）
-            model_results = match_nodes(layout, outline, f["library"], llm)
+            if progress:
+                progress(55, "v5 正在抽取条目…")
+            def _match_progress(done, total, _progress=progress):
+                if _progress:
+                    _progress(55 + int(30 * done / max(1, total)), f"v5 正在抽取条目 {done}/{total}")
+            model_results = match_nodes(layout, outline, f["library"], llm, progress=_match_progress)
             model_notes = []
             for res in model_results:
                 node_info = res.get("node") or {}
@@ -141,38 +270,6 @@ def main():
                     model_notes.append(dict(it, _node_key=(node_info.get("title"), node_info.get("page_start"))))
             # items from existing collection, remapped to new outline
             notes = []
-            for r in conn.execute("SELECT * FROM rule_lib WHERE file_meta_id=? ORDER BY id", (fid,)).fetchall():
-                pg = conn.execute(
-                    "SELECT page FROM entity_chunk WHERE entity_type='rule' AND entity_id=? AND page IS NOT NULL LIMIT 1",
-                    (r["id"],),
-                ).fetchone()
-                notes.append({
-                    "paradigm_id": {"grade": "rule.grade", "treat": "rule.treat"}.get(r["rule_type"], "rule.judge"),
-                    "title": (r["rule_text"] or "")[:80],
-                    "markdown": r["rule_text"] or "",
-                    "page": pg[0] if pg else None,
-                    "fields": {"rule_text": r["rule_text"], "clause_no": r["clause_no"], "hazard_type": r["hazard_type"], "conclusion": r["conclusion"], "standard_level": r["standard_level"], "rule_code": r["rule_code"], "source_spec": r["source_spec"]},
-                })
-            for s in conn.execute("SELECT * FROM slope WHERE file_meta_id=? ORDER BY id", (fid,)).fetchall():
-                pg = conn.execute(
-                    "SELECT dc.page FROM slope_source ss LEFT JOIN doc_chunk dc ON dc.id=ss.chunk_id WHERE ss.slope_id=? LIMIT 1",
-                    (s["id"],),
-                ).fetchone()
-                h = s["hazard_type"] or ""
-                pid = "slope.debris" if "泥石" in h else "slope.flood" if ("水毁" in h or "洪水" in h) else "slope.rockfall" if ("崩塌" in h or "危岩" in h) else "slope.landslide"
-                md = "\n\n".join(x for x in [
-                    f"编号：{s['code']}", f"灾害类型：{s['hazard_type']}", f"基本情况：{s['basic_info']}",
-                    f"破坏特征：{s['damage_features']}", f"成因机制：{s['cause_mechanism']}", f"稳定性：{s['stability']}",
-                ] if x and not x.endswith("：None"))
-                notes.append({
-                    "paradigm_id": pid, "title": s["code"] or s["name"] or "",
-                    "markdown": md, "page": pg[0] if pg else None,
-                    "fields": {"code": s["code"], "route": s["route"], "station": s["station"], "hazard_type": s["hazard_type"], "basic_info": s["basic_info"]},
-                })
-            for r in conn.execute("SELECT * FROM other_rule WHERE file_id=? ORDER BY id", (fid,)).fetchall():
-                notes.append({"paradigm_id": "rule.misc", "title": r["title"] or "其他规则文本", "markdown": r["content"] or "", "page": None, "fields": {"title": r["title"]}})
-            for r in conn.execute("SELECT * FROM info_item WHERE file_id=? ORDER BY id", (fid,)).fetchall():
-                notes.append({"paradigm_id": "info.misc", "title": r["title"] or "其他资讯", "markdown": r["content"] or "", "page": None, "fields": {"title": r["title"]}})
             # items and images into new outline
             for t in tables:
                 notes.append({"paradigm_id": "content.table", "title": t["title"], "markdown": t["markdown"], "page": t["page"], "fields": {"title": t["title"]}})
@@ -223,30 +320,18 @@ def main():
                     root["items"].append(it)
                 else:
                     n["items"].append(it)
-                    it["images"] = [im for im in n["images"] if im["page"] == int(pg)]
             # file description
             first_text = next(((p["page"], p.get("text") or "") for p in layout["pages"] if (p.get("text") or "").strip()), (1, f["file_name"]))
             root["items"].insert(0, {"paradigm_id": "info.file", "title": f["file_name"], "markdown": first_text[1][:2000], "page": first_text[0], "fields": {"file_name": f["file_name"]}})
-            # effective rate: existing rule/slope/table source + outline titles + file desc
-            total_chars = sum(len(c["chunk_text"] or "") for c in chunks) if has_chunks else sum(len(p.get("text") or "") for p in layout["pages"])
-            rule_ids = {r[0] for r in conn.execute("SELECT DISTINCT ec.chunk_id FROM entity_chunk ec JOIN rule_lib r ON r.id=ec.entity_id WHERE ec.entity_type='rule' AND r.file_meta_id=?", (fid,)).fetchall()}
-            slope_ids = {r[0] for r in conn.execute("SELECT DISTINCT ss.chunk_id FROM slope_source ss JOIN slope s ON s.id=ss.slope_id WHERE s.file_meta_id=?", (fid,)).fetchall()}
-            table_pages = {t["page"] for t in tables}
-            table_ids = {r[0] for r in conn.execute("SELECT id,page FROM doc_chunk WHERE file_meta_id=?", (fid,)).fetchall() if int(r[1] or 1) in table_pages}
-            model_chunk_ids = {r[0] for r in conn.execute("SELECT id,page FROM doc_chunk WHERE file_meta_id=?", (fid,)).fetchall() if int(r[1] or 1) in model_pages}
-            eff_ids = rule_ids | slope_ids | table_ids | model_chunk_ids
-            eff_chars = 0
-            # compute effective chars from DB chunks in sets
-            for cid in eff_ids:
-                row = conn.execute("SELECT chunk_text FROM doc_chunk WHERE id=?", (cid,)).fetchone()
-                eff_chars += len(row[0] or "") if row else 0
-            titles = sum(len(n["title"] or "") + len(n.get("summary") or "") for n in flat)
-            file_desc_chars = len(first_text[1]) if first_text else 0
-            eff_chars += titles + file_desc_chars
-            ratio = eff_chars / max(1, total_chars)
-            counts = {"model_items": len(model_notes), "rule_text": sum(1 for x in notes if x["paradigm_id"].startswith("rule.")), "slope_text": sum(1 for x in notes if x["paradigm_id"].startswith("slope.")), "other_rule_text": sum(1 for x in notes if x["paradigm_id"] == "rule.misc"), "other_info_text": sum(1 for x in notes if x["paradigm_id"] == "info.misc"), "file_description_text": 1, "content_table": len(tables), "content_image": len(images), "outline_node": len(flat), "total_text_chars": total_chars, "effective_text_chars": eff_chars, "effective_text_ratio": round(ratio, 4)}
+            counts = {"model_items": len(model_notes), "content_table": len(tables), "content_image": len(images), "outline_node": len(flat)}
+            if progress:
+                progress(92, "v5 正在写入结果…")
+            from v5.media_link import link_tree
+            link_tree({"outline": root})
             tree = {"file": {"id": fid, "name": f["file_name"], "library": f["library"]}, "counts": counts, "outline": root}
-            (out / "tree.json").write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+            tree_tmp = (out / "tree.json").with_suffix(".tmp")
+            tree_tmp.write_text(json.dumps(tree, ensure_ascii=False, indent=2), encoding="utf-8")
+            tree_tmp.replace(out / "tree.json")
             try:
                 from v5.recalc_rate import recalc
                 recalc(fid, out / "tree.json", conn)
@@ -254,7 +339,7 @@ def main():
                 counts = tree["counts"]
             except Exception:  # noqa: BLE001
                 pass
-            ratio = counts.get("effective_text_ratio", ratio)
+            ratio = counts.get("effective_text_ratio", 0)
             status[str(fid)] = {"status": "done", "ratio": round(ratio, 4), "counts": counts, "finished": time.time()}
             print(f"[done] {fid} {f['file_name']} ratio={ratio:.3f}", flush=True)
         except Exception as exc:  # noqa: BLE001
@@ -265,12 +350,14 @@ def main():
         status_file.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
     conn.close()
     try:
+        from v5.contract import main as contract_main
         from v5.merge_tables import main as merge_tables_main
         from v5.postprocess import finalize
         from v5.recalc_rate import main as recalc_main
 
-        # 每次全量结束后自动做：表格清理/续表格合并、解析率重算、汇总
+        # 每次全量结束后自动做：契约归一化、表格清理/续表格合并、解析率重算、汇总
         merge_tables_main()
+        contract_main()
         recalc_main()
         finalize()
     except Exception as exc:  # noqa: BLE001

@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 from core.config import get_settings  # noqa: E402
 from core.user_settings import UserSettings  # noqa: E402
 from db.engine import make_engine, make_session_factory  # noqa: E402
-from db.extract_auto import pick_imass  # noqa: E402
+from v5.model_pick import pick_imass  # noqa: E402
 from v5.layout import parse_pdf  # noqa: E402
 from v5.matcher import match_nodes  # noqa: E402
 from v5.outline import build_outline  # noqa: E402

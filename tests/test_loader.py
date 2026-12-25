@@ -48,7 +48,7 @@ def test_build_spec():
 
 def test_load_skills():
     reg, errs = load_skills(ROOT / "skills", 60)
-    for name in ("pdf_text_parse", "rule_match"):
+    for name in ("rule_match",):
         assert name in reg, f"缺少技能 {name}"
     # 这两个已并入 tools.py，不再作为技能存在
     assert "rag_retrieve" not in reg

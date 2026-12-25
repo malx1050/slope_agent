@@ -60,17 +60,17 @@ def test_evidence_of_maps_fields():
 
 def test_rule_match_not_matched_is_explicit():
     ctx = _Ctx(_FakeExecutor({"matched": False}))
-    out = dispatch(ctx, "rule_match", {"slope_no": "K1", "hazard_type": "崩塌", "params": {}})
+    out = dispatch(ctx, "rule_match", {"slope_no": "K1", "hazard_type": "不存在灾害类型XYZ", "params": {}})
     assert out["ok"] is True
     assert out["data"]["matched"] is False
-    assert "未命中" in out["summary"]
+    assert "没有命中" in out["summary"]
 
 
 def test_rule_match_missing_params():
-    ctx = _Ctx(_FakeExecutor({"missing": ["k"]}, status="need_input"))
-    out = dispatch(ctx, "rule_match", {"slope_no": "K1", "hazard_type": "崩塌", "params": {}})
+    ctx = _Ctx(_FakeExecutor())
+    out = dispatch(ctx, "rule_match", {"hazard_type": "崩塌", "params": {}})
     assert out["ok"] is False
-    assert "k" in out["summary"]
+    assert "slope_no" in out["summary"]
 
 
 def test_bad_json_arguments():
@@ -89,9 +89,9 @@ def test_chat_memory_reads_db():
     assert "你好" in out["summary"]
 
 
-def test_rag_retrieve_degrades_when_embed_unavailable():
+def test_rag_retrieve_uses_v5_trees_without_embed():
     ctx = _Ctx(_FakeExecutor())
     ctx.settings = app.settings.model_copy(update={"embed_base_url": "http://127.0.0.1:9/v1"})
-    out = dispatch(ctx, "rag_retrieve", {"query": "排水", "top_k": 3})
-    assert out["ok"] is False
-    assert "编码服务不可用" in out["summary"]
+    out = dispatch(ctx, "rag_retrieve", {"query": "G209", "top_k": 3})
+    assert out["ok"] is True
+    assert out["data"]["chunks"]

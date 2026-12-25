@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Lock
 
 ROLES = ("laya", "embed", "gen")
-ROLE_LABEL = {"laya": "决策服务", "embed": "文本编码", "gen": "回答生成"}
+ROLE_LABEL = {"laya": "智能对话", "embed": "文本识别", "gen": "辅助生成"}
 
 _DEFAULT = {"models": [], "tasks": {"laya": "", "embed": "", "gen": ""}}
 

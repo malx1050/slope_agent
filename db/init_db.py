@@ -9,15 +9,30 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 
 from sqlalchemy import inspect, text
 
 from core.config import get_settings
-from db.engine import make_engine, make_session_factory
+from db.engine import make_engine
 from db.models import Base
-from db.repo import add_rule
 from db.vector import open_store
+
+_LEGACY_TABLES = [
+    "doc_chunk", "chunk_tag", "outline_node", "entity_chunk", "rule_lib", "rule_tag",
+    "slope", "slope_source", "other_rule", "info_item", "dict_tag", "level_map",
+    "draft_item", "draft_batch", "chunk_version", "revision",
+    "doc_chunk_vec", "doc_chunk_vec_info", "doc_chunk_vec_chunks", "doc_chunk_vec_rowids", "doc_chunk_vec_vector_chunks00",
+]
+
+
+def _drop_legacy_tables(engine) -> None:
+    from sqlalchemy import text
+    with engine.begin() as conn:
+        for table in _LEGACY_TABLES:
+            conn.execute(text(f'DROP TABLE IF EXISTS "{table}"'))
+        for view in ("v_rule_gb", "v_rule_jtg", "v_rule_team", "v_rule_all", "v_doc_file", "v_doc_survey", "v_doc_design", "v_doc_investigate", "v_doc_slope", "v_doc_issue", "v_doc_measure", "v_doc_rel", "v_info_item", "v_doc_route", "v_other_rule"):
+            conn.execute(text(f'DROP VIEW IF EXISTS "{view}"'))
+
 
 # 旧库补列：create_all 不会给已存在的表加字段
 _ADDED_COLUMNS = {
@@ -97,21 +112,13 @@ def ensure_views(engine) -> dict:
     applied = _migrate(engine)
     summary["migrate"]["columns"] = applied
     summary["migrate"].update(view_layer.migrate(engine))
+    _drop_legacy_tables(engine)
     try:
         from db import paradigms as paradigm_layer
 
         summary["migrate"]["paradigms"] = paradigm_layer.migrate(engine)
     except Exception as exc:  # noqa: BLE001
         summary["migrate"]["paradigms"] = {"error": str(exc)[:200]}
-    SessionLocal = make_session_factory(engine)
-    with SessionLocal() as sess:
-        summary["backfill"] = view_layer.backfill_rules(sess)
-        try:
-            from db.annotate import annotate_pending
-
-            summary["annotate"] = annotate_pending(sess)
-        except Exception as exc:  # noqa: BLE001 - 标注失败不影响启动
-            summary["annotate"] = {"error": str(exc)[:200]}
     return summary
 
 
@@ -123,6 +130,7 @@ def init_db(rules_path: str | None = None) -> dict:
     from db import views as view_layer
 
     view_layer.migrate(engine)
+    _drop_legacy_tables(engine)
 
     # 向量表走 raw sqlite3（自动尝试 sqlite-vec，失败降级 blob）
     vs, use_vec = open_store(settings.sqlite_path)
@@ -135,35 +143,6 @@ def init_db(rules_path: str | None = None) -> dict:
         "rules_imported": 0,
     }
 
-    if rules_path:
-        SessionLocal = make_session_factory(engine)
-        with SessionLocal() as sess:
-            data = json.loads(Path(rules_path).read_text(encoding="utf-8"))
-            rows = data if isinstance(data, list) else data.get("rules", [])
-            for r in rows:
-                add_rule(
-                    sess,
-                    rule_code=r.get("rule_code", ""),
-                    rule_text=r.get("rule_text", ""),
-                    source_spec=r.get("source_spec"),
-                    clause_no=r.get("clause_no"),
-                    condition_json=json.dumps(r["condition"])
-                    if isinstance(r.get("condition"), (dict, list))
-                    else r.get("condition_json"),
-                    risk_level=r.get("risk_level"),
-                    status=r.get("status", "active"),
-                )
-            summary["rules_imported"] = len(rows)
-
-    SessionLocal = make_session_factory(engine)
-    with SessionLocal() as sess:
-        summary["backfill"] = view_layer.backfill_rules(sess)
-        try:
-            from db.annotate import annotate_pending
-
-            summary["annotate"] = annotate_pending(sess)
-        except Exception as exc:  # noqa: BLE001 - 标注失败不影响启动
-            summary["annotate"] = {"error": str(exc)[:200]}
     return summary
 
 

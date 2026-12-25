@@ -25,30 +25,3 @@ def test_history_keeps_recent_turns():
     assert history[0]["role"] == "user"
     assert "危岩体" in history[0]["content"]
     assert any(item["role"] == "assistant" and "3 处" in item["content"] for item in history)
-
-
-def test_outline_node_create_and_delete():
-    client = app.test_client()
-    from db.models import FileMeta
-
-    sess = app.session_factory()
-    try:
-        meta = FileMeta(file_name="测试资料.pdf", file_type="pdf", file_path="/tmp/x.pdf", library="doc")
-        sess.add(meta)
-        sess.commit()
-        file_id = meta.id
-    finally:
-        sess.close()
-
-    created = client.post(f"/api/knowledge/files/{file_id}/nodes", json={"title": "测试章"}).get_json()
-    assert created["level"] == 1
-    node_id = created["id"]
-
-    renamed = client.patch(f"/api/knowledge/nodes/{node_id}", json={"title": "改名后"}).get_json()
-    assert renamed["title"] == "改名后"
-
-    versions = client.get(f"/api/versions?entity_type=node&entity_id={node_id}").get_json()
-    assert versions["versions"]
-
-    deleted = client.delete(f"/api/knowledge/nodes/{node_id}?mode=cascade").get_json()
-    assert node_id in deleted["deleted"]

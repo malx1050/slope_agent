@@ -51,6 +51,12 @@ def create_app() -> Flask:
         views_summary = ensure_views(engine)
     except Exception as exc:  # noqa: BLE001 - 视图缺失只影响知识库多视图页
         views_summary = {"error": str(exc)[:200]}
+    try:
+        from v5.upload_trace import mark_interrupted
+
+        mark_interrupted()
+    except Exception:  # noqa: BLE001
+        pass
 
     user_settings = UserSettings(settings.user_settings_path)
     agent = Agent(settings, engine, session_factory, vec_loaded["ok"], user_settings=user_settings)
@@ -74,33 +80,11 @@ def create_app() -> Flask:
     app.run_manager = RunManager(session_factory, workers=2)
     app.views_summary = views_summary
 
-    # 上次进程被杀时可能留下「已登记、没片段」的空壳，启动时清掉
-    try:
-        from sqlalchemy import text as _text
-
-        with engine.begin() as conn:
-            orphans = [
-                row[0]
-                for row in conn.execute(
-                    _text(
-                        "SELECT id FROM file_meta WHERE id NOT IN "
-                        "(SELECT DISTINCT file_meta_id FROM doc_chunk WHERE file_meta_id IS NOT NULL)"
-                    )
-                )
-            ]
-            for fid in orphans:
-                conn.execute(_text("DELETE FROM outline_node WHERE file_meta_id = :fid"), {"fid": fid})
-                conn.execute(_text("DELETE FROM file_meta WHERE id = :fid"), {"fid": fid})
-    except Exception:  # noqa: BLE001
-        pass
-
     from api import (
         routes_chat,
-        routes_drafts,
-        routes_knowledge,
         routes_settings,
         routes_upload,
-        routes_versions,
+        routes_v5,
         routes_views,
         routes_workspace,
         runs,
@@ -108,13 +92,11 @@ def create_app() -> Flask:
 
     for bp in (
         routes_chat.bp,
-        routes_drafts.bp,
         routes_upload.bp,
-        routes_knowledge.bp,
         routes_settings.bp,
-        routes_versions.bp,
         routes_views.bp,
         routes_workspace.bp,
+        routes_v5.bp,
         runs.bp,
     ):
         app.register_blueprint(bp, url_prefix="/api")

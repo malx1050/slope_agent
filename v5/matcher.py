@@ -26,7 +26,7 @@ def _clean(value: str):
 def _call(base: str, model: str, key: str, prompt: str, max_tokens: int = 12000) -> str:
     host = httpx.URL(base).host or ""
     trust = host not in {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
-    with httpx.Client(timeout=360, trust_env=trust) as client:
+    with httpx.Client(timeout=240, trust_env=trust) as client:
         r = client.post(
             f"{base.rstrip('/')}/chat/completions",
             headers={"Authorization": f"Bearer {key}"} if key else {},
@@ -43,12 +43,15 @@ def _call(base: str, model: str, key: str, prompt: str, max_tokens: int = 12000)
         return r.json()["choices"][0]["message"].get("content") or ""
 
 
-def match_nodes(layout: dict, outline: list[dict], library: str, llm: dict) -> list[dict]:
+def match_nodes(layout: dict, outline: list[dict], library: str, llm: dict, progress=None) -> list[dict]:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     allowed = RULE_IDS if library == "rule" else DOC_IDS
     fields = RULE_FIELDS if library == "rule" else SLOPE_FIELDS
     page_map = {p["page"]: (p.get("text") or "") for p in layout.get("pages") or []}
-    results = []
-    for node in outline:
+    total_nodes = max(1, len(outline))
+
+    def work(node):
         ps, pe = node.get("page_start"), node.get("page_end")
         text = "\n".join(page_map.get(p, "") for p in range(ps, pe + 1))
         text = " ".join(text.split())[:3500]
@@ -57,15 +60,13 @@ def match_nodes(layout: dict, outline: list[dict], library: str, llm: dict) -> l
             f"请判断这段内容适用哪些范式，并按范式抽取。可用范式：{', '.join(allowed)}。\n"
             f"字段：{fields}。\n"
             "只输出 JSON 数组，每项 {\"paradigm_id\":\"\",\"title\":\"\",\"markdown\":\"\",\"fields\":{}}；"
-            "markdown 保留原文表格为 GFM 管道表；没有适用条目输出 []。不要解释。\n\n" + text
+            "markdown 保留原文表格与 GFM 管表；没有适用条目输出 []。不要解释。\n\n" + text
         )
         try:
             content = _call(llm["base_url"], llm["model"], llm.get("api_key") or "", prompt)
             rows = _clean(content)
         except Exception as exc:  # noqa: BLE001
-            rows = []
-            results.append({"node": node, "items": [], "error": str(exc)[:160]})
-            continue
+            return {"node": node, "items": [], "error": str(exc)[:160]}
         items = []
         for row in rows:
             if not isinstance(row, dict):
@@ -82,5 +83,22 @@ def match_nodes(layout: dict, outline: list[dict], library: str, llm: dict) -> l
                 "markdown": md,
                 "fields": row.get("fields") if isinstance(row.get("fields"), dict) else {},
             })
-        results.append({"node": node, "items": items})
-    return results
+        return {"node": node, "items": items}
+
+    results: list[dict | None] = [None] * len(outline)
+    done = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(work, node): idx for idx, node in enumerate(outline)}
+        for future in as_completed(futures):
+            idx = futures[future]
+            try:
+                results[idx] = future.result()
+            except Exception as exc:  # noqa: BLE001
+                results[idx] = {"node": outline[idx], "items": [], "error": str(exc)[:160]}
+            done += 1
+            if progress:
+                try:
+                    progress(done, total_nodes)
+                except Exception:  # noqa: BLE001
+                    pass
+    return [r for r in results if r is not None]

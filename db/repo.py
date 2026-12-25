@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
-from db.models import ChatHistory, RuleLib, Session, TraceLog
+from db.models import ChatHistory, Session, TraceLog
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -131,41 +131,8 @@ def add_chat(
 
 
 # ===== 规则 =====
-def add_rule(
-    sess: OrmSession,
-    rule_code: str,
-    rule_text: str,
-    source_spec: str | None = None,
-    clause_no: str | None = None,
-    condition_json: str | None = None,
-    risk_level: str | None = None,
-    status: str = "active",
-    file_meta_id: int | None = None,
-) -> RuleLib:
-    r = RuleLib(
-        rule_code=rule_code,
-        rule_text=rule_text,
-        source_spec=source_spec,
-        clause_no=clause_no,
-        condition_json=condition_json,
-        risk_level=risk_level,
-        status=status,
-        file_meta_id=file_meta_id,
-    )
-    sess.add(r)
-    sess.flush()  # 先拿到 id，自动标注要写 rule_lib 归一列与 rule_tag
-    try:
-        from db.views import classify_rule
-
-        classify_rule(sess, r)
-    except Exception:  # 标注失败不影响规则入库
-        pass
-    sess.commit()
-    return r
 
 
-def list_rules(sess: OrmSession, status: str = "active") -> list[RuleLib]:
-    return list(sess.scalars(select(RuleLib).where(RuleLib.status == status)).all())
 
 
 # ===== 追踪 =====

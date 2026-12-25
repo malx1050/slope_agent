@@ -1420,6 +1420,7 @@ td.flag-on { color: var(--danger); font-weight: 700; text-align: center; }
 .catalog-chunk-text { font-size: 11.5px; color: var(--muted); }
 .task-bar { height: 6px; border-radius: 999px; background: #eef1f5; overflow: hidden; margin: 3px 0 2px; }
 .task-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #4c8df6, #1a73e8); transition: width .35s ease; }
+.task-row.failed .task-bar i { background: linear-gradient(90deg, #f06a6f, #d93025); }
 .task-row:nth-child(odd) .task-bar i { background: linear-gradient(90deg, #6aa7ff, #2f7de1); }
 
 /* 修复其他资讯卡片横向溢出与字段挤压 */
@@ -1545,3 +1546,14 @@ td.flag-on { color: var(--danger); font-weight: 700; text-align: center; }
 .v5-array-row .btn.link:nth-of-type(n) { font-size:11px; }
 .v5-array-head { padding:2px 2px 4px; }
 .v5-array { background:#fff; }
+
+.v5-array-bar { display:flex; gap:10px; align-items:center; margin-bottom:6px; }
+.v5-select { flex:0 0 auto; }
+
+.v5-item-page { flex:0 0 auto; font-size:11px; color:#64748b; white-space:nowrap; }
+
+.v5-focus { border-left: 3px solid #2f6fed !important; background: #eef4ff !important; box-shadow: 0 0 0 1px rgba(47,111,237,.25); }
+.v5-focus > summary { background: #e8f0ff; }
+
+#upload-progress { display:none !important; }
+
